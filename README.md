@@ -78,6 +78,13 @@ docker run --rm -p 3000:3000 -v "$PWD/examples/petstore:/config:ro" \
 
 ## CLI
 
+Install from npm, or run it without installing:
+
+```bash
+npx guarded-mcp --config guarded.config.yaml
+npm install -g guarded-mcp
+```
+
 ```
 guarded-mcp --config guarded.config.yaml            stdio; key from $GUARDED_API_KEY
 guarded-mcp --config guarded.config.yaml --http     streamable HTTP on POST /mcp
