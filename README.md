@@ -35,7 +35,7 @@ And the audit line for that login, on stderr:
 Needs Node 22.18 or newer (the demo script runs TypeScript directly; the built server runs on Node 20+).
 
 ```bash
-git clone https://github.com/<you>/guarded-mcp && cd guarded-mcp
+git clone https://github.com/im-abdulmannan/guarded-mcp && cd guarded-mcp
 npm install
 npm run demo
 ```
