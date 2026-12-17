@@ -1,0 +1,113 @@
+import { readFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+
+export interface KeyConfig {
+  id: string;
+  /** Raw secret, read from the environment variable named in key_env. Never logged. */
+  secret: string;
+  scopes: string[];
+  /** Argument name -> values this key may use. */
+  allow: Record<string, string[]>;
+}
+
+export interface Config {
+  spec: string;
+  upstream: { baseUrl: string; headers: Record<string, string>; timeoutMs: number };
+  methods: string[];
+  keys: KeyConfig[];
+  audit: { redact: string[]; file?: string };
+}
+
+export class ConfigError extends Error {}
+
+export const DEFAULT_METHODS = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH'];
+const SCOPE_RE = /^(\*|[A-Za-z0-9_.-]+:(\*|read|write|delete))$/;
+
+function expandEnv(value: string, env: NodeJS.ProcessEnv, where: string): string {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
+    const v = env[name];
+    if (v === undefined) throw new ConfigError(`${where}: environment variable ${name} is not set`);
+    return v;
+  });
+}
+
+/** Validate a parsed config object. Paths in it are resolved against baseDir. */
+export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env, baseDir = process.cwd()): Config {
+  if (!raw || typeof raw !== 'object') throw new ConfigError('config is empty');
+  const c = raw as Record<string, any>;
+
+  if (typeof c.spec !== 'string' || !c.spec) throw new ConfigError('"spec" (file path or URL) is required');
+  const spec = /^https?:\/\//.test(c.spec) ? c.spec : resolve(baseDir, c.spec);
+
+  const up = c.upstream ?? {};
+  if (typeof up.base_url !== 'string') throw new ConfigError('"upstream.base_url" is required');
+  let baseUrl: URL;
+  try {
+    baseUrl = new URL(up.base_url);
+  } catch {
+    throw new ConfigError(`"upstream.base_url" is not a valid URL: ${up.base_url}`);
+  }
+  if (baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:') {
+    throw new ConfigError('"upstream.base_url" must be http or https');
+  }
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(up.headers ?? {})) {
+    headers[k] = expandEnv(String(v), env, `upstream.headers.${k}`);
+  }
+  const timeoutMs = up.timeout_ms ?? 10_000;
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) throw new ConfigError('"upstream.timeout_ms" must be a positive integer');
+
+  const methods = (c.methods?.allow ?? DEFAULT_METHODS).map((m: unknown) => String(m).toUpperCase());
+
+  if (!Array.isArray(c.keys) || c.keys.length === 0) throw new ConfigError('"keys" must list at least one key');
+  const ids = new Set<string>();
+  const secrets = new Set<string>();
+  const keys: KeyConfig[] = c.keys.map((k: any, i: number) => {
+    const where = `keys[${i}]`;
+    if (typeof k?.id !== 'string' || !k.id) throw new ConfigError(`${where}.id is required`);
+    if (ids.has(k.id)) throw new ConfigError(`duplicate key id "${k.id}"`);
+    ids.add(k.id);
+    if ('key' in k) throw new ConfigError(`${where}: put the secret in an env var and use key_env, not key`);
+    if (typeof k.key_env !== 'string') throw new ConfigError(`${where}.key_env is required`);
+    const secret = env[k.key_env];
+    if (!secret) throw new ConfigError(`${where}: environment variable ${k.key_env} is not set`);
+    if (secret.length < 16) throw new ConfigError(`${where}: key in ${k.key_env} is shorter than 16 characters`);
+    if (secrets.has(secret)) throw new ConfigError(`${where}: two keys share the same secret`);
+    secrets.add(secret);
+    if (!Array.isArray(k.scopes) || k.scopes.length === 0) throw new ConfigError(`${where}.scopes must be a non-empty list`);
+    for (const s of k.scopes) {
+      if (typeof s !== 'string' || !SCOPE_RE.test(s)) {
+        throw new ConfigError(`${where}: bad scope "${s}" (use tag:read, tag:write, tag:delete, tag:* or *)`);
+      }
+    }
+    const allow: Record<string, string[]> = {};
+    for (const [arg, vals] of Object.entries(k.allow ?? {})) {
+      if (!Array.isArray(vals) || vals.length === 0) throw new ConfigError(`${where}.allow.${arg} must be a non-empty list`);
+      allow[arg] = vals.map(String);
+    }
+    return { id: k.id, secret, scopes: k.scopes, allow };
+  });
+
+  const audit = c.audit ?? {};
+  return {
+    spec,
+    upstream: { baseUrl: baseUrl.href.replace(/\/+$/, ''), headers, timeoutMs },
+    methods,
+    keys,
+    audit: {
+      redact: (audit.redact ?? []).map(String),
+      file: audit.file ? resolve(baseDir, audit.file) : undefined,
+    },
+  };
+}
+
+export async function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env): Promise<Config> {
+  let raw: unknown;
+  try {
+    raw = parseYaml(await readFile(path, 'utf8'));
+  } catch (e) {
+    throw new ConfigError(`could not read config ${path}: ${(e as Error).message}`);
+  }
+  return parseConfig(raw, env, dirname(resolve(path)));
+}

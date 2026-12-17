@@ -1,0 +1,278 @@
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { after, before, test } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { AuditEvent } from '../src/audit.ts';
+import { createHttpApp } from '../src/server.ts';
+import { connect, makeConfig, mockUpstream, ops, SECRETS } from './helpers.ts';
+
+let up: Awaited<ReturnType<typeof mockUpstream>>;
+before(async () => {
+  up = await mockUpstream((r) => {
+    if (r.url.startsWith('/branches/3/books/missing')) return { status: 404, body: '{"error":"no such book"}' };
+    if (r.url.startsWith('/branches/3/books/boom')) return { status: 500, body: 'internal oops' };
+    if (r.url.startsWith('/branches/3/books/slow')) return { delay: 2000, body: '{}' };
+    if (r.url.startsWith('/branches/3/books/moved')) return { status: 302, body: '' };
+    if (r.url.startsWith('/branches/3/books/big')) return { body: JSON.stringify({ blob: 'x'.repeat(200_000) }) };
+    return { body: JSON.stringify({ method: r.method, url: r.url }) };
+  });
+});
+after(() => up.close());
+
+const names = async (keyId: string, overrides = {}) => {
+  const c = await connect(makeConfig(up.url, overrides), keyId);
+  const { tools } = await c.client.listTools();
+  await c.close();
+  return tools.map((t) => t.name).sort();
+};
+
+test('tools/list: read-only key sees only books reads', async () => {
+  assert.deepEqual(await names('reader'), ['getBook', 'listBooks']);
+});
+
+test('tools/list: tag wildcard key sees all books tools except DELETE, plus member reads', async () => {
+  assert.deepEqual(await names('clerk'), ['addBook', 'getBook', 'listBooks', 'listMembers', 'replaceBook']);
+});
+
+test('tools/list: admin sees everything except DELETE by default', async () => {
+  const tools = await names('admin');
+  assert.equal(tools.length, 7);
+  assert.ok(!tools.includes('deleteBook'));
+});
+
+test('tools/list: DELETE appears once config allows it', async () => {
+  assert.ok((await names('admin', { methods: { allow: ['GET', 'DELETE'] } })).includes('deleteBook'));
+});
+
+test('tools/list: annotations mark read-only and destructive tools', async () => {
+  const c = await connect(makeConfig(up.url, { methods: { allow: ['GET', 'POST', 'DELETE'] } }), 'admin');
+  const { tools } = await c.client.listTools();
+  await c.close();
+  const t = (n: string) => tools.find((x) => x.name === n)!.annotations!;
+  assert.equal(t('getBook').readOnlyHint, true);
+  assert.equal(t('addBook').readOnlyHint, false);
+  assert.equal(t('deleteBook').destructiveHint, true);
+});
+
+test('tools/call: calling a hidden tool is still denied', async () => {
+  const c = await connect(makeConfig(up.url), 'reader');
+  const before = up.seen.length;
+  const r = await c.call('addBook', { branchId: 3, body: { title: 'x' } });
+  await c.close();
+  assert.ok(r.isError);
+  assert.match(r.text, /lacks scope books:write/);
+  assert.equal(up.seen.length, before, 'upstream must not be called');
+});
+
+test('tools/call: DELETE is blocked by default even for admin', async () => {
+  const c = await connect(makeConfig(up.url), 'admin');
+  const before = up.seen.length;
+  const r = await c.call('deleteBook', { branchId: 3, bookId: 'b1' });
+  await c.close();
+  assert.match(r.text, /DELETE is disabled/);
+  assert.equal(up.seen.length, before);
+});
+
+test('tools/call: unknown tool is denied', async () => {
+  const c = await connect(makeConfig(up.url), 'admin');
+  const r = await c.call('dropDatabase');
+  await c.close();
+  assert.ok(r.isError);
+  assert.match(r.text, /unknown tool/);
+});
+
+test('tools/call: allow-list rejects a value outside the list', async () => {
+  const c = await connect(makeConfig(up.url), 'reader');
+  const before = up.seen.length;
+  const r = await c.call('listBooks', { branchId: 4 });
+  await c.close();
+  assert.ok(r.isError);
+  assert.match(r.text, /allow-list/);
+  assert.equal(up.seen.length, before);
+});
+
+test('tools/call: allowed call reaches upstream with path, query, and config auth header', async () => {
+  const c = await connect(makeConfig(up.url), 'reader');
+  const r = await c.call('listBooks', { branchId: 3, genre: 'sci fi' });
+  await c.close();
+  assert.ok(!r.isError, r.text);
+  const last = up.seen.at(-1)!;
+  assert.equal(last.url, '/branches/3/books?genre=sci+fi');
+  assert.equal(last.headers['x-upstream-auth'], 'upstream-token-xyz');
+});
+
+test('tools/call: a caller cannot override the upstream auth header', async () => {
+  const c = await connect(makeConfig(up.url, { upstream: { base_url: up.url, headers: { 'X-Trace': 'from-config' } } }), 'clerk');
+  await c.call('listMembers', { 'X-Trace': 'from-caller' });
+  await c.close();
+  assert.equal(up.seen.at(-1)!.headers['x-trace'], 'from-config');
+});
+
+test('tools/call: JSON body is sent', async () => {
+  const c = await connect(makeConfig(up.url), 'clerk');
+  await c.call('addBook', { branchId: 7, body: { title: 'Dune' } });
+  await c.close();
+  const last = up.seen.at(-1)!;
+  assert.equal(last.method, 'POST');
+  assert.deepEqual(JSON.parse(last.body), { title: 'Dune' });
+  assert.equal(last.headers['content-type'], 'application/json');
+});
+
+test('tools/call: path values are encoded', async () => {
+  const c = await connect(makeConfig(up.url), 'clerk');
+  await c.call('getBook', { branchId: 3, bookId: 'a/b?c' });
+  await c.close();
+  assert.equal(up.seen.at(-1)!.url, '/branches/3/books/a%2Fb%3Fc');
+});
+
+test('tools/call: dot-segment path values are rejected', async () => {
+  const c = await connect(makeConfig(up.url), 'clerk');
+  for (const bookId of ['..', '.']) {
+    const r = await c.call('getBook', { branchId: 3, bookId });
+    assert.match(r.text, /invalid value for path parameter/);
+  }
+  await c.close();
+});
+
+test('tools/call: missing required and unknown arguments are rejected', async () => {
+  const c = await connect(makeConfig(up.url), 'clerk');
+  assert.match((await c.call('getBook', { branchId: 3 })).text, /missing required argument "bookId"/);
+  assert.match((await c.call('addBook', { branchId: 3 })).text, /missing required argument "body"/);
+  assert.match((await c.call('getBook', { branchId: 3, bookId: 'x', admin: true })).text, /unknown argument "admin"/);
+  await c.close();
+});
+
+test('upstream 404 comes back as a tool error with the body', async () => {
+  const c = await connect(makeConfig(up.url), 'reader');
+  const r = await c.call('getBook', { branchId: 3, bookId: 'missing' });
+  await c.close();
+  assert.ok(r.isError);
+  assert.match(r.text, /HTTP 404/);
+  assert.match(r.text, /no such book/);
+});
+
+test('upstream 500 with a non-JSON body passes through', async () => {
+  const c = await connect(makeConfig(up.url), 'reader');
+  const r = await c.call('getBook', { branchId: 3, bookId: 'boom' });
+  await c.close();
+  assert.ok(r.isError);
+  assert.match(r.text, /HTTP 500\ninternal oops/);
+});
+
+test('upstream timeout is reported, not thrown', async () => {
+  const c = await connect(makeConfig(up.url), 'reader');
+  const r = await c.call('getBook', { branchId: 3, bookId: 'slow' });
+  await c.close();
+  assert.ok(r.isError);
+  assert.match(r.text, /timed out after 500 ms/);
+});
+
+test('unreachable upstream is reported, not thrown', async () => {
+  const c = await connect(makeConfig('http://127.0.0.1:1'), 'admin');
+  const r = await c.call('health');
+  await c.close();
+  assert.ok(r.isError);
+  assert.match(r.text, /upstream request failed/);
+});
+
+test('upstream redirects are not followed', async () => {
+  const c = await connect(makeConfig(up.url), 'reader');
+  const before = up.seen.length;
+  const r = await c.call('getBook', { branchId: 3, bookId: 'moved' });
+  await c.close();
+  assert.ok(r.isError);
+  assert.match(r.text, /HTTP 302/);
+  assert.equal(up.seen.length, before + 1);
+});
+
+test('large responses are truncated', async () => {
+  const c = await connect(makeConfig(up.url), 'reader');
+  const r = await c.call('getBook', { branchId: 3, bookId: 'big' });
+  await c.close();
+  assert.match(r.text, /truncated/);
+  assert.ok(r.text.length < 101_000);
+});
+
+test('audit: every call is logged with key, tool, outcome and redacted args', async () => {
+  const c = await connect(makeConfig(up.url), 'clerk');
+  await c.call('addBook', { branchId: 3, body: { title: 'x', password: 'hunter2' } });
+  await c.call('deleteBook', { branchId: 3, bookId: 'b' });
+  await c.call('getBook', { branchId: 3, bookId: 'missing' });
+  await c.close();
+  const [ok, denied, upstreamErr] = c.events as AuditEvent[];
+  assert.equal(ok.key, 'clerk');
+  assert.equal(ok.tool, 'addBook');
+  assert.equal(ok.outcome, 'ok');
+  assert.equal(ok.status, 200);
+  assert.equal(typeof ok.ms, 'number');
+  assert.equal((ok.args as any).body.password, '[REDACTED]');
+  assert.equal(denied.outcome, 'denied');
+  assert.match(denied.reason!, /DELETE/);
+  assert.equal(upstreamErr.outcome, 'upstream_error');
+  assert.equal(upstreamErr.status, 404);
+  assert.ok(!JSON.stringify(c.events).includes(SECRETS.CLERK_KEY));
+});
+
+// ---- streamable HTTP transport ----
+
+async function withHttp(fn: (url: string, events: AuditEvent[]) => Promise<void>) {
+  const events: AuditEvent[] = [];
+  const server = createHttpApp(makeConfig(up.url), ops, (e) => events.push(e));
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    await fn(url, events);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((ok) => server.close(ok));
+  }
+}
+
+async function httpClient(url: string, secret: string) {
+  const client = new Client({ name: 'test', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${secret}` } } }));
+  return client;
+}
+
+test('http: no key or a wrong key gets 401 and an audit event', async () => {
+  await withHttp(async (url, events) => {
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+    assert.equal((await fetch(`${url}/mcp`, { method: 'POST', headers, body })).status, 401);
+    const wrong = await fetch(`${url}/mcp`, { method: 'POST', headers: { ...headers, authorization: 'Bearer nope-nope-nope-nope' }, body });
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.headers.get('www-authenticate'), 'Bearer');
+    assert.equal(events.filter((e) => e.event === 'auth_failed').length, 2);
+  });
+});
+
+test('http: other paths and methods are refused', async () => {
+  await withHttp(async (url) => {
+    assert.equal((await fetch(`${url}/other`, { method: 'POST' })).status, 404);
+    assert.equal((await fetch(`${url}/mcp`)).status, 405);
+  });
+});
+
+test('http: each key sees its own tools over the same endpoint', async () => {
+  await withHttp(async (url) => {
+    const reader = await httpClient(url, SECRETS.READER_KEY);
+    const admin = await httpClient(url, SECRETS.ADMIN_KEY);
+    assert.deepEqual((await reader.listTools()).tools.map((t) => t.name).sort(), ['getBook', 'listBooks']);
+    assert.equal((await admin.listTools()).tools.length, 7);
+    await reader.close();
+    await admin.close();
+  });
+});
+
+test('http: tools/call enforces scope and allow-list', async () => {
+  await withHttp(async (url, events) => {
+    const reader = await httpClient(url, SECRETS.READER_KEY);
+    const denied = (await reader.callTool({ name: 'listBooks', arguments: { branchId: 9 } })) as { isError?: boolean };
+    const ok = (await reader.callTool({ name: 'listBooks', arguments: { branchId: 7 } })) as { isError?: boolean };
+    await reader.close();
+    assert.equal(denied.isError, true);
+    assert.ok(!ok.isError);
+    assert.deepEqual(events.map((e) => e.outcome), ['denied', 'ok']);
+  });
+});

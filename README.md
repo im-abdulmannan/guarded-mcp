@@ -1,0 +1,173 @@
+# guarded-mcp
+
+Expose any OpenAPI to AI agents, with scoped keys, allow-lists and no surprise DELETEs.
+
+`guarded-mcp` reads an OpenAPI 3 spec and serves each operation as an [MCP](https://modelcontextprotocol.io) tool. In front of every tool sits a small policy layer: API keys with `tag:action` scopes, per-key allow-lists for argument values, a method policy with DELETE off by default, and a JSON-lines audit log with secrets redacted.
+
+<!-- Demo GIF goes here: Claude Desktop with the reader key vs the admin key. -->
+
+## Demo
+
+Two keys against the public [Swagger Petstore](https://petstore3.swagger.io), from `npm run demo` (output trimmed):
+
+```
+=== reader key: 5 tools ===
+findPetsByStatus, findPetsByTags, getPetById, getInventory, getOrderById
+ok      findPetsByStatus({"status":"available"}) -> [ { "id": ..., "status": "available" }, ...
+REFUSED findPetsByStatus({"status":"sold"}) -> Denied: value "sold" for "status" is not in this key's allow-list
+REFUSED addPet({"body":{"name":"Rex","photoUrls":[]}}) -> Denied: key "reader" lacks scope pet:write
+REFUSED deletePet({"petId":1}) -> Denied: method DELETE is disabled by config
+
+=== admin key: 15 tools ===
+updatePet, addPet, findPetsByStatus, ..., getUserByName, updateUser
+ok      loginUser({"username":"demo","password":"not-a-real-password"}) -> Logged in user session: ...
+REFUSED deletePet({"petId":1}) -> Denied: method DELETE is disabled by config
+```
+
+And the audit line for that login, on stderr:
+
+```json
+{"ts":"...","event":"tool_call","key":"admin","tool":"loginUser","args":{"username":"demo","password":"[REDACTED]"},"outcome":"ok","status":200,"ms":269}
+```
+
+## Quick start (Petstore, about a minute)
+
+Needs Node 22.18 or newer (the demo script runs TypeScript directly; the built server runs on Node 20+).
+
+```bash
+git clone https://github.com/<you>/guarded-mcp && cd guarded-mcp
+npm install
+npm run demo
+```
+
+To use it from Claude Desktop (or any MCP client that launches stdio servers), build once with `npm run build` and add:
+
+```json
+{
+  "mcpServers": {
+    "petstore": {
+      "command": "node",
+      "args": ["/path/to/guarded-mcp/dist/cli.js", "--config", "/path/to/guarded-mcp/examples/petstore/guarded.config.yaml"],
+      "env": {
+        "PETSTORE_READER_KEY": "demo-reader-key-0001",
+        "PETSTORE_ADMIN_KEY": "demo-admin-key-00001",
+        "GUARDED_API_KEY": "demo-reader-key-0001"
+      }
+    }
+  }
+}
+```
+
+Switch `GUARDED_API_KEY` to the admin value and restart the client to see the larger tool list.
+
+Over HTTP instead, one server for many agents, each sending its own key:
+
+```bash
+export PETSTORE_READER_KEY=demo-reader-key-0001 PETSTORE_ADMIN_KEY=demo-admin-key-00001
+node dist/cli.js --config examples/petstore/guarded.config.yaml --http --port 3000
+# clients POST to http://127.0.0.1:3000/mcp with "Authorization: Bearer <key>"
+```
+
+With Docker:
+
+```bash
+docker build -t guarded-mcp .
+docker run --rm -p 3000:3000 -v "$PWD/examples/petstore:/config:ro" \
+  -e PETSTORE_READER_KEY=demo-reader-key-0001 -e PETSTORE_ADMIN_KEY=demo-admin-key-00001 guarded-mcp
+```
+
+## CLI
+
+```
+guarded-mcp --config guarded.config.yaml            stdio; key from $GUARDED_API_KEY
+guarded-mcp --config guarded.config.yaml --http     streamable HTTP on POST /mcp
+
+  -c, --config <file>   config file (default: guarded.config.yaml)
+      --http            serve streamable HTTP instead of stdio
+      --host <host>     HTTP bind address (default: 127.0.0.1)
+  -p, --port <port>     HTTP port (default: 3000)
+```
+
+## Config reference
+
+```yaml
+# OpenAPI 3.x spec, JSON or YAML. A path (relative to this file) or an http(s) URL.
+spec: ./openapi.yaml
+
+upstream:
+  base_url: https://api.example.com/v1      # required; tool paths are appended to this
+  headers:                                  # sent on every upstream request; callers can't override them
+    Authorization: Bearer ${UPSTREAM_TOKEN} # ${VAR} is read from the environment at startup
+  timeout_ms: 10000                         # default 10000
+
+methods:
+  allow: [GET, HEAD, OPTIONS, POST, PUT, PATCH]   # this is the default; add DELETE to enable it
+
+keys:
+  - id: support-bot                 # shows up in the audit log; the secret never does
+    key_env: SUPPORT_BOT_KEY        # env var holding the secret (16+ chars). Inline secrets are refused.
+    scopes: ["orders:read", "customers:read"]
+    allow:                          # optional: argument name -> values this key may use
+      storeId: [3, 7]
+
+  - id: ops
+    key_env: OPS_KEY
+    scopes: ["*"]
+
+audit:
+  redact: [phone, email]            # extra field names to hide (common secret names are always hidden)
+  file: ./audit.log                 # optional; default is stderr
+```
+
+**Scopes.** Each operation needs `<tag>:<action>`, where the tag is the operation's first OpenAPI tag (`default` if it has none) and the action comes from the method: GET/HEAD/OPTIONS are `read`, POST/PUT/PATCH are `write`, DELETE is `delete`. A key's scope can be exact (`orders:read`), a tag wildcard (`orders:*`) or `*`. `write` does not imply `read`.
+
+**Allow-lists.** For each listed name, a call is refused if a path, query or header argument, or a top-level field of the JSON body, has a value outside the list. If the operation declares that parameter and the call leaves it out, the call is refused too, so "list everything" can't slip past a store restriction. Values compare as strings, so `3` and `"3"` match.
+
+**Tools.** One per operation, named by `operationId` (or `method_path` when missing). Path, query and header parameters become top-level arguments; a JSON request body becomes `body`. Tools carry MCP `readOnlyHint` and `destructiveHint` annotations.
+
+**Audit events.** One JSON object per line: `ts`, `event` (`tool_call` or `auth_failed`), `key`, `tool`, `args` (redacted), `outcome` (`ok`, `denied`, `upstream_error`, `error`), `status`, `reason`, `ms`. Audit goes to stderr by default because in stdio mode stdout is the MCP channel.
+
+## Threat model
+
+The agent holding a key is treated as untrusted: it may be confused, prompt-injected, or simply wrong. What `guarded-mcp` does about that:
+
+**Blocks**
+- Calling tools outside the key's scopes. The filter runs at `tools/list` and again at `tools/call`, so asking for a tool by name that was never listed still fails.
+- DELETE (or any method you leave out of `methods.allow`), for every key, including `*`.
+- Argument values outside a key's allow-list, including leaving a restricted argument out and passing arrays or objects to sneak past the check.
+- Unknown arguments, missing required ones, and `.`/`..` as path values (which would otherwise let URL normalisation reach a different endpoint). Other path values are URL-encoded.
+- Overriding upstream auth headers through header parameters.
+- Following upstream redirects (they come back as errors), so upstream credentials aren't forwarded to another host.
+- Unauthenticated HTTP requests (401, logged as `auth_failed`). Keys are compared through SHA-256 digests with a constant-time check.
+- Secrets in the audit log: fields named like passwords, tokens, API keys, auth, cookies or sessions are redacted, plus any names you add.
+
+**Does not block**
+- Anything the upstream API allows within an allowed tool. If `updateOrder` is in scope, the agent can put any field in the body except the allow-listed ones. Scope your keys to the smallest useful set.
+- Data leaving through responses. Whatever the upstream returns goes to the model (truncated at 100,000 characters). No output filtering.
+- Abuse by volume. There are no rate limits; put it behind a proxy that has them.
+- Prompt injection itself. It limits what an injected agent can do; it does not detect injection.
+- Request body validation against the schema. The upstream is expected to validate; `guarded-mcp` checks only argument names, required fields and allow-lists.
+- Stolen keys. Anyone with a key has its powers. Keys live in env vars, never in the config file, and appear in the audit log only by `id`.
+- Transport security. The HTTP mode binds to `127.0.0.1` and speaks plain HTTP; put TLS in front if you expose it.
+
+**Not supported yet**: OAuth, per-key rate limits, non-JSON request bodies (those operations are skipped with a warning), cookie parameters, external `$ref`s.
+
+## Design notes
+
+1. **Policy is a pure function, checked twice.** `denyReason(config, key, operation)` decides both what `tools/list` shows and what `tools/call` runs. One function means the list and the enforcement can't drift apart, and the call check doesn't trust that the client only uses listed tools.
+2. **One server per key.** Each stdio process, and each HTTP request, gets an MCP server bound to one key. There's no shared session state to leak between agents, and the HTTP mode can scale horizontally without sticky sessions.
+3. **Secrets only from the environment.** The config file names env vars instead of holding keys, so it can be committed and reviewed. The loader refuses inline keys, short keys and two keys with the same secret.
+4. **Fail closed.** Unknown tool, unknown argument, missing allow-listed argument, method not listed: all refused. DELETE needs an explicit opt-in.
+5. **Small dependency surface.** Two runtime dependencies: the MCP SDK and a YAML parser. `$ref` resolution, URL building and redaction are a few dozen readable lines each.
+
+## Development
+
+```bash
+npm test         # node --test, no network needed
+npm run lint     # type-check source and tests
+npm run build    # compile to dist/
+```
+
+## License
+
+MIT

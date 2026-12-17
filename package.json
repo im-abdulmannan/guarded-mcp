@@ -1,0 +1,39 @@
+{
+  "name": "guarded-mcp",
+  "version": "0.1.0",
+  "description": "Expose any OpenAPI to AI agents as MCP tools, with scoped keys, allow-lists and no surprise DELETEs.",
+  "scripts": {
+    "build": "tsc",
+    "lint": "tsc --noEmit -p tsconfig.test.json",
+    "test": "node --test \"test/*.test.ts\"",
+    "prepublishOnly": "npm run build",
+    "demo": "npm run build && node examples/petstore/demo.ts"
+  },
+  "keywords": [
+    "mcp",
+    "openapi",
+    "model-context-protocol",
+    "ai-agents",
+    "security"
+  ],
+  "author": "Abdul Mannan",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "~5.9"
+  },
+  "bin": {
+    "guarded-mcp": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  }
+}

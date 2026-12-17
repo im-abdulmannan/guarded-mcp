@@ -1,0 +1,25 @@
+# Demo: the public Swagger Petstore (https://petstore3.swagger.io), two keys.
+spec: https://petstore3.swagger.io/api/v3/openapi.json
+
+upstream:
+  base_url: https://petstore3.swagger.io/api/v3
+  timeout_ms: 10000
+
+# DELETE is off unless listed here, so even the admin key gets no delete tools.
+methods:
+  allow: [GET, POST, PUT]
+
+keys:
+  - id: reader
+    key_env: PETSTORE_READER_KEY
+    scopes: ["pet:read", "store:read"]
+    # This key may only search for available pets.
+    allow:
+      status: [available]
+
+  - id: admin
+    key_env: PETSTORE_ADMIN_KEY
+    scopes: ["*"]
+
+audit:
+  redact: [phone]
