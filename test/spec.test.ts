@@ -88,6 +88,15 @@ test('rejects duplicate operationIds', () => {
   assert.throws(() => buildOperations(bad), /duplicate tool name/);
 });
 
+test('long names are shortened to 64 chars without colliding', () => {
+  const long = 'a'.repeat(70);
+  const ops = buildOperations({ openapi: '3.0.0', paths: { '/a': { get: { operationId: `${long}-one` } }, '/b': { get: { operationId: `${long}-two` } } } });
+  const [a, b] = ops.map((o) => o.name);
+  assert.equal(a.length, 64);
+  assert.equal(b.length, 64);
+  assert.notEqual(a, b);
+});
+
 test('loads YAML from a file and reports malformed files', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gm-'));
   await writeFile(join(dir, 'ok.yaml'), 'openapi: 3.0.0\npaths:\n  /a:\n    get:\n      operationId: a\n');

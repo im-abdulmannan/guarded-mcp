@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { parse as parseYaml } from 'yaml';
 
@@ -60,7 +61,10 @@ function deref(node: unknown, root: unknown, seen: string[] = []): unknown {
 
 function toolName(op: Record<string, unknown>, method: string, path: string): string {
   const raw = typeof op.operationId === 'string' && op.operationId ? op.operationId : `${method}_${path}`;
-  return raw.replace(/[^a-zA-Z0-9-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64);
+  const name = raw.replace(/[^a-zA-Z0-9-]+/g, '_').replace(/^_+|_+$/g, '');
+  if (name.length <= 64) return name;
+  // Long names that share a 64-char prefix would collide, so end with a hash of the full name.
+  return `${name.slice(0, 55)}_${createHash('sha256').update(name).digest('hex').slice(0, 8)}`;
 }
 
 /** Turn an OpenAPI 3 document into one Operation per path+method. */
