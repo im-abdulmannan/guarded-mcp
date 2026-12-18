@@ -1,0 +1,37 @@
+name: Publish
+
+# On every push to main: if package.json has a version that isn't on npm yet,
+# test, build and publish it. Otherwise do nothing. To release, bump the version.
+# Auth is npm trusted publishing (OIDC), so no npm token is stored in GitHub.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Is this version new?
+        id: check
+        run: |
+          v=$(node -p "require('./package.json').version")
+          if npm view "guarded-mcp@$v" version >/dev/null 2>&1; then
+            echo "guarded-mcp@$v is already on npm, nothing to publish"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.new == 'true'
+        run: npm install -g npm@latest # trusted publishing needs npm 11.5.1+
+      - if: steps.check.outputs.new == 'true'
+        run: npm ci && npm run lint && npm test
+      - if: steps.check.outputs.new == 'true'
+        run: npm publish --access public
