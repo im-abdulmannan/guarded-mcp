@@ -276,3 +276,20 @@ test('http: tools/call enforces scope and allow-list', async () => {
     assert.deepEqual(events.map((e) => e.outcome), ['denied', 'ok']);
   });
 });
+
+test('tools/call: rate-limited calls are refused before reaching upstream and are audited', async () => {
+  const config = makeConfig(up.url);
+  config.keys.find((k) => k.id === 'clerk')!.rateLimit = { calls: 2, perSeconds: 60 };
+  const c = await connect(config, 'clerk');
+  assert.ok(!(await c.call('getBook', { branchId: 3, bookId: 'a' })).isError);
+  // A denied call doesn't use up the budget.
+  assert.ok((await c.call('deleteBook', { branchId: 3, bookId: 'a' })).isError);
+  assert.ok(!(await c.call('getBook', { branchId: 3, bookId: 'b' })).isError);
+  const before = up.seen.length;
+  const r = await c.call('getBook', { branchId: 3, bookId: 'c' });
+  await c.close();
+  assert.ok(r.isError);
+  assert.match(r.text, /^Denied: key "clerk" is rate limited/);
+  assert.equal(up.seen.length, before);
+  assert.equal(c.events.at(-1)!.outcome, 'denied');
+});

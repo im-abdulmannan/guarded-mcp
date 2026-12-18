@@ -9,6 +9,8 @@ export interface KeyConfig {
   scopes: string[];
   /** Argument name -> values this key may use. */
   allow: Record<string, string[]>;
+  /** At most `calls` tool calls per `perSeconds` seconds. */
+  rateLimit?: { calls: number; perSeconds: number };
 }
 
 export interface Config {
@@ -86,7 +88,15 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env, 
       if (!Array.isArray(vals) || vals.length === 0) throw new ConfigError(`${where}.allow.${arg} must be a non-empty list`);
       allow[arg] = vals.map(String);
     }
-    return { id: k.id, secret, scopes: k.scopes, allow };
+    let rateLimit: KeyConfig['rateLimit'];
+    if (k.rate_limit !== undefined) {
+      const { calls, per_seconds = 60 } = k.rate_limit ?? {};
+      if (!Number.isInteger(calls) || calls <= 0 || !Number.isInteger(per_seconds) || per_seconds <= 0) {
+        throw new ConfigError(`${where}.rate_limit needs positive integers: calls and per_seconds (default 60)`);
+      }
+      rateLimit = { calls, perSeconds: per_seconds };
+    }
+    return { id: k.id, secret, scopes: k.scopes, allow, rateLimit };
   });
 
   const audit = c.audit ?? {};

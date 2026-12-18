@@ -92,3 +92,13 @@ test('loadConfig reads YAML and resolves paths next to the file', async () => {
   assert.equal(c.audit.file, join(dir, 'audit.log'));
   await assert.rejects(loadConfig(join(dir, 'missing.yaml'), ENV), ConfigError);
 });
+
+test('parses rate_limit and rejects bad values', () => {
+  const key = (rate_limit: unknown) => ({ keys: [{ id: 'a', key_env: 'READER_KEY', scopes: ['*'], rate_limit }] });
+  assert.deepEqual(parse(key({ calls: 5, per_seconds: 10 })).keys[0].rateLimit, { calls: 5, perSeconds: 10 });
+  assert.deepEqual(parse(key({ calls: 5 })).keys[0].rateLimit, { calls: 5, perSeconds: 60 });
+  assert.equal(parse({}).keys[0].rateLimit, undefined);
+  for (const bad of [null, {}, { calls: 0 }, { calls: 1.5 }, { calls: 5, per_seconds: -1 }]) {
+    assert.throws(() => parse(key(bad)), /rate_limit/, JSON.stringify(bad));
+  }
+});

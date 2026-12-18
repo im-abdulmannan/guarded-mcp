@@ -48,6 +48,25 @@ export function allowListReason(key: KeyConfig, op: Operation, args: Record<stri
   return null;
 }
 
+// Recent call times per key, shared by every server bound to that key (HTTP makes one per request).
+// ponytail: in-memory, per process; use a shared store if you run several replicas.
+const recent = new WeakMap<KeyConfig, number[]>();
+
+/** Sliding-window rate limit. Records the call when it is allowed; returns a reason when it is not. */
+export function rateLimitReason(key: KeyConfig, now = Date.now()): string | null {
+  if (!key.rateLimit) return null;
+  const { calls, perSeconds } = key.rateLimit;
+  const windowMs = perSeconds * 1000;
+  const times = (recent.get(key) ?? []).filter((t) => now - t < windowMs);
+  recent.set(key, times);
+  if (times.length >= calls) {
+    const wait = Math.ceil((times[0] + windowMs - now) / 1000);
+    return `key "${key.id}" is rate limited to ${calls} calls per ${perSeconds}s, retry in ${wait}s`;
+  }
+  times.push(now);
+  return null;
+}
+
 function digest(s: string): Buffer {
   return createHash('sha256').update(s).digest();
 }

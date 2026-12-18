@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { redact } from '../src/audit.ts';
-import { actionFor, allowListReason, denyReason, findKey, requiredScope, scopeAllows } from '../src/policy.ts';
+import { actionFor, allowListReason, denyReason, findKey, rateLimitReason, requiredScope, scopeAllows } from '../src/policy.ts';
 import { makeConfig, ops, SECRETS } from './helpers.ts';
 
 const config = makeConfig();
@@ -93,4 +93,16 @@ test('redact hides secret-looking fields at any depth', () => {
 
 test('redact honours extra field names from config', () => {
   assert.deepEqual(redact({ ssn: '1', phone: '2' }, ['SSN']), { ssn: '[REDACTED]', phone: '2' });
+});
+
+test('rate limit: sliding window per key', () => {
+  const k = { ...key('reader'), rateLimit: { calls: 2, perSeconds: 10 } };
+  assert.equal(rateLimitReason(k, 0), null);
+  assert.equal(rateLimitReason(k, 1000), null);
+  assert.match(rateLimitReason(k, 2000)!, /rate limited to 2 calls per 10s, retry in 8s/);
+  assert.equal(rateLimitReason(k, 10_000), null); // the call at 0 has left the window
+  assert.match(rateLimitReason(k, 10_500)!, /rate limited/);
+  const other = { ...key('clerk'), rateLimit: { calls: 2, perSeconds: 10 } };
+  assert.equal(rateLimitReason(other, 2000), null); // keys don't share a budget
+  assert.equal(rateLimitReason(key('admin')), null); // no limit configured
 });

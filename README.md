@@ -116,6 +116,9 @@ keys:
     scopes: ["orders:read", "customers:read"]
     allow:                          # optional: argument name -> values this key may use
       storeId: [3, 7]
+    rate_limit:                     # optional: at most 30 calls per 60 seconds for this key
+      calls: 30
+      per_seconds: 60               # default 60
 
   - id: ops
     key_env: OPS_KEY
@@ -129,6 +132,8 @@ audit:
 **Scopes.** Each operation needs `<tag>:<action>`, where the tag is the operation's first OpenAPI tag (`default` if it has none) and the action comes from the method: GET/HEAD/OPTIONS are `read`, POST/PUT/PATCH are `write`, DELETE is `delete`. A key's scope can be exact (`orders:read`), a tag wildcard (`orders:*`) or `*`. `write` does not imply `read`.
 
 **Allow-lists.** For each listed name, a call is refused if a path, query or header argument, or a top-level field of the JSON body, has a value outside the list. If the operation declares that parameter and the call leaves it out, the call is refused too, so "list everything" can't slip past a store restriction. Values compare as strings, so `3` and `"3"` match.
+
+**Rate limits.** Optional, per key, over a sliding window. Only calls that pass the scope and allow-list checks count, since those are the ones that reach your API. A call over the limit is refused with how long to wait, and logged as `denied`. Counts live in memory: they reset on restart, and each process or replica counts on its own.
 
 **Tools.** One per operation, named by `operationId` (or `method_path` when missing). Path, query and header parameters become top-level arguments; a JSON request body becomes `body`. Tools carry MCP `readOnlyHint` and `destructiveHint` annotations.
 
@@ -151,13 +156,13 @@ The agent holding a key is treated as untrusted: it may be confused, prompt-inje
 **Does not block**
 - Anything the upstream API allows within an allowed tool. If `updateOrder` is in scope, the agent can put any field in the body except the allow-listed ones. Scope your keys to the smallest useful set.
 - Data leaving through responses. Whatever the upstream returns goes to the model (truncated at 100,000 characters). No output filtering.
-- Abuse by volume. There are no rate limits; put it behind a proxy that has them.
+- Abuse by volume, beyond per-key rate limits. Limits are counted in memory per process; for limits shared across replicas, or per IP, put it behind a proxy that has them.
 - Prompt injection itself. It limits what an injected agent can do; it does not detect injection.
 - Request body validation against the schema. The upstream is expected to validate; `guarded-mcp` checks only argument names, required fields and allow-lists.
 - Stolen keys. Anyone with a key has its powers. Keys live in env vars, never in the config file, and appear in the audit log only by `id`.
 - Transport security. The HTTP mode binds to `127.0.0.1` and speaks plain HTTP; put TLS in front if you expose it.
 
-**Not supported yet**: OAuth, per-key rate limits, non-JSON request bodies (those operations are skipped with a warning), cookie parameters, external `$ref`s.
+**Not supported yet**: OAuth, spend caps, non-JSON request bodies (those operations are skipped with a warning), cookie parameters, external `$ref`s.
 
 ## Design notes
 
