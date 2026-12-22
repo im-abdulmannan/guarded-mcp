@@ -93,6 +93,20 @@ test('loadConfig reads YAML and resolves paths next to the file', async () => {
   await assert.rejects(loadConfig(join(dir, 'missing.yaml'), ENV), ConfigError);
 });
 
+test('parses approval with defaults and rejects bad values', () => {
+  const key = (approval: unknown) => ({ keys: [{ id: 'a', key_env: 'READER_KEY', scopes: ['*'], approval }] });
+  assert.deepEqual(parse(key({ webhook: 'https://hooks.example.com/approve' })).keys[0].approval, {
+    webhook: 'https://hooks.example.com/approve', headers: {}, timeoutSeconds: 300, for: ['write', 'delete'],
+  });
+  const full = parse(key({ webhook: 'http://x.test/a', headers: { Authorization: 'Bearer ${UPSTREAM_TOKEN}' }, timeout_seconds: 60, for: ['delete'] }));
+  assert.deepEqual(full.keys[0].approval, { webhook: 'http://x.test/a', headers: { Authorization: 'Bearer upstream-token-xyz' }, timeoutSeconds: 60, for: ['delete'] });
+  assert.equal(parse({}).keys[0].approval, undefined);
+  for (const bad of [null, {}, { webhook: 'nope' }, { webhook: 'ftp://x.test' }, { webhook: 'http://x.test', timeout_seconds: 0 },
+    { webhook: 'http://x.test', for: [] }, { webhook: 'http://x.test', for: ['admin'] }, { webhook: 'http://x.test', headers: { A: '${NOPE_UNSET}' } }]) {
+    assert.throws(() => parse(key(bad)), /approval/, JSON.stringify(bad));
+  }
+});
+
 test('parses tools.allow and rejects bad values', () => {
   const key = (tools: unknown) => ({ keys: [{ id: 'a', key_env: 'READER_KEY', scopes: ['*'], tools }] });
   assert.deepEqual(parse(key({ allow: ['listBooks', 'getBook'] })).keys[0].tools, ['listBooks', 'getBook']);

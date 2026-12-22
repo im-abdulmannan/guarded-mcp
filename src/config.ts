@@ -15,6 +15,8 @@ export interface KeyConfig {
   expiresAt?: number;
   /** If set, the only tools this key may use (scopes still apply). */
   tools?: string[];
+  /** Calls of these actions wait for a yes from the webhook. */
+  approval?: { webhook: string; headers: Record<string, string>; timeoutSeconds: number; for: Array<'read' | 'write' | 'delete'> };
 }
 
 export interface Config {
@@ -114,7 +116,28 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env, 
       }
       tools = list;
     }
-    return { id: k.id, secret, scopes: k.scopes, allow, rateLimit, expiresAt, tools };
+    let approval: KeyConfig['approval'];
+    if (k.approval !== undefined) {
+      const ap = k.approval ?? {};
+      let url: URL;
+      try {
+        url = new URL(expandEnv(String(ap.webhook ?? ''), env, `${where}.approval.webhook`));
+      } catch (e) {
+        if (e instanceof ConfigError) throw e;
+        throw new ConfigError(`${where}.approval.webhook must be an http or https URL`);
+      }
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new ConfigError(`${where}.approval.webhook must be an http or https URL`);
+      const headers: Record<string, string> = {};
+      for (const [h, v] of Object.entries(ap.headers ?? {})) headers[h] = expandEnv(String(v), env, `${where}.approval.headers.${h}`);
+      const timeoutSeconds = ap.timeout_seconds ?? 300;
+      if (!Number.isInteger(timeoutSeconds) || timeoutSeconds <= 0) throw new ConfigError(`${where}.approval.timeout_seconds must be a positive integer`);
+      const actions = ap.for ?? ['write', 'delete'];
+      if (!Array.isArray(actions) || actions.length === 0 || !actions.every((x: unknown) => x === 'read' || x === 'write' || x === 'delete')) {
+        throw new ConfigError(`${where}.approval.for must list some of: read, write, delete`);
+      }
+      approval = { webhook: url.href, headers, timeoutSeconds, for: actions };
+    }
+    return { id: k.id, secret, scopes: k.scopes, allow, rateLimit, expiresAt, tools, approval };
   });
 
   const audit = c.audit ?? {};

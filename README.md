@@ -122,6 +122,12 @@ keys:
     expires_at: 2027-03-31          # optional: refused from this date on (UTC), or give a full time like 2027-03-31T18:00:00Z
     tools:                          # optional: only these tools, on top of scopes
       allow: [getOrder, listOrders, getCustomer]
+    approval:                       # optional: these calls wait for a yes from your webhook
+      webhook: https://approvals.example.com/guarded-mcp
+      headers:                      # sent with each approval request, so your webhook can check the caller
+        Authorization: Bearer ${APPROVAL_TOKEN}
+      timeout_seconds: 300          # default 300; no answer in time means no
+      for: [write, delete]          # default [write, delete]
 
   - id: ops
     key_env: OPS_KEY
@@ -141,6 +147,17 @@ audit:
 **Expiry.** Optional, per key. From `expires_at` on, the key sees no tools and every call is refused with `key "<id>" expired at <time>`, logged as `denied`. A plain date means midnight UTC at the start of that day. Use it for agents you might forget about: the key stops working without anyone having to remember to remove it.
 
 **Tool lists.** Optional, per key. With `tools.allow`, the key may use only the named tools, and each still needs its scope. Other tools are hidden from `tools/list` and refused at `tools/call`. Use it where an allow-list can't reach: operations that don't take the restricted parameter at all, such as GitHub's `issues_list`, which has no `owner` or `repo`. A name that isn't in the spec stops startup, so a typo can't quietly hide a tool.
+
+**Approval.** Optional, per key. Once a call has passed every other check, guarded-mcp POSTs it to the webhook and waits:
+
+```json
+{ "id": "0b6c…", "key": "support-bot", "tool": "refundOrder", "method": "POST", "path": "/orders/{orderId}/refund",
+  "args": { "orderId": "1042", "body": { "amount": 20 } }, "expires_at": "2027-01-05T10:05:00.000Z" }
+```
+
+The call goes ahead only if the webhook answers HTTP 2xx with `{"approved": true}`. Anything else refuses it: `{"approved": false, "reason": "…"}`, an error status, a body that isn't JSON, or no answer within `timeout_seconds`. The agent gets `Denied: not approved…` with the approval id, and the audit log records it as `denied`. Every call gets a new id and its own answer, so a yes can't be reused for another call. Arguments are redacted the same way as in the audit log.
+
+Your webhook decides how a human says yes: a Slack message with buttons, an email link, a page in your admin. It holds the request open until someone answers. guarded-mcp only needs the reply. Rate limits apply before approval, so a looping agent can't flood whoever approves. MCP clients have their own tool-call timeouts, which may be shorter than yours. When a client cancels a call, guarded-mcp drops the approval request and the call doesn't run, even if a yes comes later.
 
 **Tools.** One per operation, named by `operationId` (or `method_path` when missing). Path, query and header parameters become top-level arguments; a JSON request body becomes `body`. Tools carry MCP `readOnlyHint` and `destructiveHint` annotations.
 

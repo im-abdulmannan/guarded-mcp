@@ -319,3 +319,73 @@ test('a key with a tool list sees only those tools and is refused the rest', asy
   assert.equal(up.seen.length, before);
   assert.equal(c.events.at(-1)!.outcome, 'denied');
 });
+
+test('approval: a write waits for the webhook, and goes ahead only on {"approved": true}', async () => {
+  let answer: { status?: number; body?: string; delay?: number } = { body: '{"approved":true}' };
+  const hook = await mockUpstream(() => answer);
+  try {
+    const config = makeConfig(up.url);
+    const clerk = config.keys.find((k) => k.id === 'clerk')!;
+    clerk.approval = { webhook: hook.url + '/approve', headers: { Authorization: 'Bearer hook-secret' }, timeoutSeconds: 1, for: ['write', 'delete'] };
+    const c = await connect(config, 'clerk');
+
+    // Reads are not gated.
+    assert.ok(!(await c.call('getBook', { branchId: 3, bookId: 'a' })).isError);
+    assert.equal(hook.seen.length, 0);
+
+    // Approved write reaches upstream; the webhook sees the call with secrets hidden.
+    let before = up.seen.length;
+    assert.ok(!(await c.call('addBook', { branchId: 3, body: { title: 'x', token: 's3cret' } })).isError);
+    assert.equal(up.seen.length, before + 1);
+    const sent = JSON.parse(hook.seen[0].body);
+    assert.equal(hook.seen[0].headers.authorization, 'Bearer hook-secret');
+    assert.equal(sent.key, 'clerk');
+    assert.equal(sent.tool, 'addBook');
+    assert.equal(sent.args.body.token, '[REDACTED]');
+    assert.match(sent.id, /^[0-9a-f-]{36}$/);
+
+    // Each call asks again with a new id: an earlier yes is not reused.
+    answer = { body: '{"approved":false,"reason":"not today"}' };
+    before = up.seen.length;
+    let r = await c.call('addBook', { branchId: 3, body: { title: 'y' } });
+    assert.match(r.text, /^Denied: not approved: not today \(approval [0-9a-f-]{36}\)/);
+    assert.notEqual(JSON.parse(hook.seen[1].body).id, sent.id);
+    assert.equal(c.events.at(-1)!.outcome, 'denied');
+
+    // Anything but a clear yes refuses: errors, non-JSON, no answer in time.
+    for (const [a, re] of [
+      [{ status: 500, body: '' }, /approval webhook returned HTTP 500/],
+      [{ body: 'yes' }, /did not return JSON/],
+      [{ body: '{"approved":"true"}' }, /^Denied: not approved \(approval/],
+      [{ delay: 1500, body: '{"approved":true}' }, /not approved within 1s/],
+    ] as const) {
+      answer = a;
+      r = await c.call('addBook', { branchId: 3, body: { title: 'z' } });
+      assert.match(r.text, re);
+    }
+    assert.equal(up.seen.length, before, 'refused writes never reach upstream');
+    await c.close();
+  } finally {
+    await hook.close();
+  }
+});
+
+test('approval: a call the client cancels never runs, even if a yes arrives later', async () => {
+  const hook = await mockUpstream(() => ({ delay: 600, body: '{"approved":true}' }));
+  try {
+    const config = makeConfig(up.url);
+    config.keys.find((k) => k.id === 'clerk')!.approval = { webhook: hook.url, headers: {}, timeoutSeconds: 5, for: ['write'] };
+    const c = await connect(config, 'clerk');
+    const before = up.seen.length;
+    const ac = new AbortController();
+    const pending = c.client.callTool({ name: 'addBook', arguments: { branchId: 3, body: { title: 'late' } } }, undefined, { signal: ac.signal });
+    setTimeout(() => ac.abort(), 150);
+    await assert.rejects(pending);
+    await new Promise((ok) => setTimeout(ok, 800));
+    await c.close();
+    assert.equal(up.seen.length, before, 'upstream must not be called after a cancel');
+    assert.match(c.events.at(-1)!.reason!, /cancelled by the client/);
+  } finally {
+    await hook.close();
+  }
+});
