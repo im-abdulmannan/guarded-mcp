@@ -120,6 +120,8 @@ keys:
       calls: 30
       per_seconds: 60               # default 60
     expires_at: 2027-03-31          # optional: refused from this date on (UTC), or give a full time like 2027-03-31T18:00:00Z
+    tools:                          # optional: only these tools, on top of scopes
+      allow: [getOrder, listOrders, getCustomer]
 
   - id: ops
     key_env: OPS_KEY
@@ -137,6 +139,8 @@ audit:
 **Rate limits.** Optional, per key, over a sliding window. Only calls that pass the scope and allow-list checks count, since those are the ones that reach your API. A call over the limit is refused with how long to wait, and logged as `denied`. Counts live in memory: they reset on restart, and each process or replica counts on its own.
 
 **Expiry.** Optional, per key. From `expires_at` on, the key sees no tools and every call is refused with `key "<id>" expired at <time>`, logged as `denied`. A plain date means midnight UTC at the start of that day. Use it for agents you might forget about: the key stops working without anyone having to remember to remove it.
+
+**Tool lists.** Optional, per key. With `tools.allow`, the key may use only the named tools, and each still needs its scope. Other tools are hidden from `tools/list` and refused at `tools/call`. Use it where an allow-list can't reach: operations that don't take the restricted parameter at all, such as GitHub's `issues_list`, which has no `owner` or `repo`. A name that isn't in the spec stops startup, so a typo can't quietly hide a tool.
 
 **Tools.** One per operation, named by `operationId` (or `method_path` when missing). Path, query and header parameters become top-level arguments; a JSON request body becomes `body`. Tools carry MCP `readOnlyHint` and `destructiveHint` annotations.
 

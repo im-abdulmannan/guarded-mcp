@@ -306,3 +306,16 @@ test('an expired key sees no tools and its calls are refused and audited', async
   assert.equal(up.seen.length, before);
   assert.equal(c.events.at(-1)!.outcome, 'denied');
 });
+
+test('a key with a tool list sees only those tools and is refused the rest', async () => {
+  const config = makeConfig(up.url);
+  config.keys.find((k) => k.id === 'admin')!.tools = ['listBooks', 'getBook'];
+  const c = await connect(config, 'admin');
+  assert.deepEqual((await c.client.listTools()).tools.map((t) => t.name).sort(), ['getBook', 'listBooks']);
+  const before = up.seen.length;
+  const r = await c.call('addBook', { branchId: 3, body: { title: 'x' } });
+  await c.close();
+  assert.match(r.text, /^Denied: tool "addBook" is not in key "admin"'s tool list/);
+  assert.equal(up.seen.length, before);
+  assert.equal(c.events.at(-1)!.outcome, 'denied');
+});

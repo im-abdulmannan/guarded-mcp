@@ -13,6 +13,8 @@ export interface KeyConfig {
   rateLimit?: { calls: number; perSeconds: number };
   /** Epoch ms after which every call with this key is refused. */
   expiresAt?: number;
+  /** If set, the only tools this key may use (scopes still apply). */
+  tools?: string[];
 }
 
 export interface Config {
@@ -104,7 +106,15 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env, 
       if (Number.isNaN(v)) throw new ConfigError(`${where}.expires_at must be a date like 2027-03-31 or 2027-03-31T18:00:00Z`);
       expiresAt = v;
     }
-    return { id: k.id, secret, scopes: k.scopes, allow, rateLimit, expiresAt };
+    let tools: string[] | undefined;
+    if (k.tools !== undefined) {
+      const list = k.tools?.allow;
+      if (!Array.isArray(list) || list.length === 0 || !list.every((t: unknown) => typeof t === 'string' && t)) {
+        throw new ConfigError(`${where}.tools.allow must be a non-empty list of tool names`);
+      }
+      tools = list;
+    }
+    return { id: k.id, secret, scopes: k.scopes, allow, rateLimit, expiresAt, tools };
   });
 
   const audit = c.audit ?? {};

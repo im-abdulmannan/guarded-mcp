@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { makeAuditSink } from './audit.ts';
 import { loadConfig } from './config.ts';
-import { findKey } from './policy.ts';
+import { findKey, unknownToolNames } from './policy.ts';
 import { createHttpApp, createMcpServer, VERSION } from './server.ts';
 import { buildOperations, loadSpecSource } from './spec.ts';
 
@@ -35,6 +35,8 @@ async function main() {
 
   const config = await loadConfig(values.config);
   const ops = buildOperations(await loadSpecSource(config.spec), (m) => console.error(`warning: ${m}`));
+  const unknown = unknownToolNames(config, ops);
+  if (unknown.length) throw new Error(`tools.allow names tools the spec doesn't have: ${unknown.join(', ')}`);
   const audit = makeAuditSink(config.audit.file);
 
   if (values.http) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { redact } from '../src/audit.ts';
-import { actionFor, allowListReason, denyReason, findKey, rateLimitReason, requiredScope, scopeAllows } from '../src/policy.ts';
+import { actionFor, allowListReason, denyReason, findKey, rateLimitReason, requiredScope, scopeAllows, unknownToolNames } from '../src/policy.ts';
 import { makeConfig, ops, SECRETS } from './helpers.ts';
 
 const config = makeConfig();
@@ -111,4 +111,19 @@ test('an expired key is denied every operation', () => {
   const k = { ...key('reader'), expiresAt: Date.UTC(2027, 0, 1) };
   assert.equal(denyReason(config, k, op('listBooks'), Date.UTC(2026, 11, 31)), null);
   assert.match(denyReason(config, k, op('listBooks'), Date.UTC(2027, 0, 1))!, /expired at 2027-01-01T00:00:00.000Z/);
+});
+
+test('a tool list narrows a key to those tools, and scopes still apply', () => {
+  const k = { ...key('admin'), tools: ['listBooks', 'addBook'] };
+  assert.equal(denyReason(config, k, op('listBooks')), null);
+  assert.match(denyReason(config, k, op('getBook'))!, /tool "getBook" is not in key "admin"'s tool list/);
+  const reader = { ...key('reader'), tools: ['addBook'] };
+  assert.match(denyReason(config, reader, op('addBook'))!, /lacks scope books:write/);
+});
+
+test('tool list names the spec lacks are reported', () => {
+  const c = makeConfig();
+  c.keys[0].tools = ['listBooks', 'listBoks'];
+  assert.deepEqual(unknownToolNames(c, ops), [`key "${c.keys[0].id}": unknown tool "listBoks"`]);
+  assert.deepEqual(unknownToolNames(makeConfig(), ops), []);
 });

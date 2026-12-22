@@ -26,7 +26,14 @@ export function denyReason(config: Config, key: KeyConfig, op: Operation, now = 
   if (!config.methods.includes(op.method)) return `method ${op.method} is disabled by config`;
   const needed = requiredScope(op);
   if (!scopeAllows(key.scopes, needed)) return `key "${key.id}" lacks scope ${needed}`;
+  if (key.tools && !key.tools.includes(op.name)) return `tool "${op.name}" is not in key "${key.id}"'s tool list`;
   return null;
+}
+
+/** Tool names in keys' tool lists that the spec doesn't have, so a typo fails at startup instead of hiding a tool. */
+export function unknownToolNames(config: Config, ops: Operation[]): string[] {
+  const names = new Set(ops.map((o) => o.name));
+  return config.keys.flatMap((k) => (k.tools ?? []).filter((t) => !names.has(t)).map((t) => `key "${k.id}": unknown tool "${t}"`));
 }
 
 /** Check a call's arguments against the key's allow-lists. Returns a reason or null. */

@@ -93,6 +93,15 @@ test('loadConfig reads YAML and resolves paths next to the file', async () => {
   await assert.rejects(loadConfig(join(dir, 'missing.yaml'), ENV), ConfigError);
 });
 
+test('parses tools.allow and rejects bad values', () => {
+  const key = (tools: unknown) => ({ keys: [{ id: 'a', key_env: 'READER_KEY', scopes: ['*'], tools }] });
+  assert.deepEqual(parse(key({ allow: ['listBooks', 'getBook'] })).keys[0].tools, ['listBooks', 'getBook']);
+  assert.equal(parse({}).keys[0].tools, undefined);
+  for (const bad of [null, [], {}, { allow: [] }, { allow: 'listBooks' }, { allow: [''] }, { allow: [3] }]) {
+    assert.throws(() => parse(key(bad)), /tools\.allow/, JSON.stringify(bad));
+  }
+});
+
 test('parses expires_at and rejects bad values', () => {
   const key = (expires_at: unknown) => ({ keys: [{ id: 'a', key_env: 'READER_KEY', scopes: ['*'], expires_at }] });
   assert.equal(parse(key('2027-03-31')).keys[0].expiresAt, Date.UTC(2027, 2, 31));
