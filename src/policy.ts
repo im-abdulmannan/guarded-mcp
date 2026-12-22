@@ -19,7 +19,10 @@ export function scopeAllows(scopes: string[], needed: string): boolean {
 }
 
 /** Why a key may not use an operation at all, or null if it may. Same check for tools/list and tools/call. */
-export function denyReason(config: Config, key: KeyConfig, op: Operation): string | null {
+export function denyReason(config: Config, key: KeyConfig, op: Operation, now = Date.now()): string | null {
+  if (key.expiresAt !== undefined && now >= key.expiresAt) {
+    return `key "${key.id}" expired at ${new Date(key.expiresAt).toISOString()}`;
+  }
   if (!config.methods.includes(op.method)) return `method ${op.method} is disabled by config`;
   const needed = requiredScope(op);
   if (!scopeAllows(key.scopes, needed)) return `key "${key.id}" lacks scope ${needed}`;

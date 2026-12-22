@@ -106,3 +106,9 @@ test('rate limit: sliding window per key', () => {
   assert.equal(rateLimitReason(other, 2000), null); // keys don't share a budget
   assert.equal(rateLimitReason(key('admin')), null); // no limit configured
 });
+
+test('an expired key is denied every operation', () => {
+  const k = { ...key('reader'), expiresAt: Date.UTC(2027, 0, 1) };
+  assert.equal(denyReason(config, k, op('listBooks'), Date.UTC(2026, 11, 31)), null);
+  assert.match(denyReason(config, k, op('listBooks'), Date.UTC(2027, 0, 1))!, /expired at 2027-01-01T00:00:00.000Z/);
+});

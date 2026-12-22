@@ -93,6 +93,17 @@ test('loadConfig reads YAML and resolves paths next to the file', async () => {
   await assert.rejects(loadConfig(join(dir, 'missing.yaml'), ENV), ConfigError);
 });
 
+test('parses expires_at and rejects bad values', () => {
+  const key = (expires_at: unknown) => ({ keys: [{ id: 'a', key_env: 'READER_KEY', scopes: ['*'], expires_at }] });
+  assert.equal(parse(key('2027-03-31')).keys[0].expiresAt, Date.UTC(2027, 2, 31));
+  assert.equal(parse(key('2027-03-31T18:00:00Z')).keys[0].expiresAt, Date.UTC(2027, 2, 31, 18));
+  assert.equal(parse(key(new Date(Date.UTC(2027, 0, 1)))).keys[0].expiresAt, Date.UTC(2027, 0, 1));
+  assert.equal(parse({}).keys[0].expiresAt, undefined);
+  for (const bad of [null, 'soon', 20270331, {}]) {
+    assert.throws(() => parse(key(bad)), /expires_at/, JSON.stringify(bad));
+  }
+});
+
 test('parses rate_limit and rejects bad values', () => {
   const key = (rate_limit: unknown) => ({ keys: [{ id: 'a', key_env: 'READER_KEY', scopes: ['*'], rate_limit }] });
   assert.deepEqual(parse(key({ calls: 5, per_seconds: 10 })).keys[0].rateLimit, { calls: 5, perSeconds: 10 });

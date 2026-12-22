@@ -293,3 +293,16 @@ test('tools/call: rate-limited calls are refused before reaching upstream and ar
   assert.equal(up.seen.length, before);
   assert.equal(c.events.at(-1)!.outcome, 'denied');
 });
+
+test('an expired key sees no tools and its calls are refused and audited', async () => {
+  const config = makeConfig(up.url);
+  config.keys.find((k) => k.id === 'clerk')!.expiresAt = Date.now() - 1000;
+  const c = await connect(config, 'clerk');
+  assert.deepEqual((await c.client.listTools()).tools, []);
+  const before = up.seen.length;
+  const r = await c.call('getBook', { branchId: 3, bookId: 'a' });
+  await c.close();
+  assert.match(r.text, /^Denied: key "clerk" expired at /);
+  assert.equal(up.seen.length, before);
+  assert.equal(c.events.at(-1)!.outcome, 'denied');
+});

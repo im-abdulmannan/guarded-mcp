@@ -11,6 +11,8 @@ export interface KeyConfig {
   allow: Record<string, string[]>;
   /** At most `calls` tool calls per `perSeconds` seconds. */
   rateLimit?: { calls: number; perSeconds: number };
+  /** Epoch ms after which every call with this key is refused. */
+  expiresAt?: number;
 }
 
 export interface Config {
@@ -96,7 +98,13 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env, 
       }
       rateLimit = { calls, perSeconds: per_seconds };
     }
-    return { id: k.id, secret, scopes: k.scopes, allow, rateLimit };
+    let expiresAt: number | undefined;
+    if (k.expires_at !== undefined) {
+      const v = k.expires_at instanceof Date ? k.expires_at.getTime() : typeof k.expires_at === 'string' ? Date.parse(k.expires_at) : NaN;
+      if (Number.isNaN(v)) throw new ConfigError(`${where}.expires_at must be a date like 2027-03-31 or 2027-03-31T18:00:00Z`);
+      expiresAt = v;
+    }
+    return { id: k.id, secret, scopes: k.scopes, allow, rateLimit, expiresAt };
   });
 
   const audit = c.audit ?? {};

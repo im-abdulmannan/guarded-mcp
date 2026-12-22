@@ -119,6 +119,7 @@ keys:
     rate_limit:                     # optional: at most 30 calls per 60 seconds for this key
       calls: 30
       per_seconds: 60               # default 60
+    expires_at: 2027-03-31          # optional: refused from this date on (UTC), or give a full time like 2027-03-31T18:00:00Z
 
   - id: ops
     key_env: OPS_KEY
@@ -134,6 +135,8 @@ audit:
 **Allow-lists.** For each listed name, a call is refused if a path, query or header argument, or a top-level field of the JSON body, has a value outside the list. If the operation declares that parameter and the call leaves it out, the call is refused too, so "list everything" can't slip past a store restriction. Values compare as strings, so `3` and `"3"` match.
 
 **Rate limits.** Optional, per key, over a sliding window. Only calls that pass the scope and allow-list checks count, since those are the ones that reach your API. A call over the limit is refused with how long to wait, and logged as `denied`. Counts live in memory: they reset on restart, and each process or replica counts on its own.
+
+**Expiry.** Optional, per key. From `expires_at` on, the key sees no tools and every call is refused with `key "<id>" expired at <time>`, logged as `denied`. A plain date means midnight UTC at the start of that day. Use it for agents you might forget about: the key stops working without anyone having to remember to remove it.
 
 **Tools.** One per operation, named by `operationId` (or `method_path` when missing). Path, query and header parameters become top-level arguments; a JSON request body becomes `body`. Tools carry MCP `readOnlyHint` and `destructiveHint` annotations.
 
