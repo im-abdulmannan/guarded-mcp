@@ -10,14 +10,18 @@ export interface KeyConfig {
   /** Argument name -> values this key may use. */
   allow: Record<string, string[]>;
   /** At most `calls` tool calls per `perSeconds` seconds. */
-  rateLimit?: { calls: number; perSeconds: number };
+  rateLimit?: { calls: number; perSeconds: number; for?: Action[] };
   /** Epoch ms after which every call with this key is refused. */
   expiresAt?: number;
   /** If set, the only tools this key may use (scopes still apply). */
   tools?: string[];
   /** Calls of these actions wait for a yes from the webhook. */
-  approval?: { webhook: string; headers: Record<string, string>; timeoutSeconds: number; for: Array<'read' | 'write' | 'delete'> };
+  approval?: { webhook: string; headers: Record<string, string>; timeoutSeconds: number; for: Action[] };
+  /** At most `calls` calls of these actions per run; a run ends after `resetAfterIdleSeconds` quiet. */
+  budget?: { calls: number; for: Action[]; resetAfterIdleSeconds: number; whenUsedUp: 'refuse' | 'ask' };
 }
+
+export type Action = 'read' | 'write' | 'delete';
 
 export interface Config {
   spec: string;
@@ -31,6 +35,16 @@ export class ConfigError extends Error {}
 
 export const DEFAULT_METHODS = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH'];
 const SCOPE_RE = /^(\*|[A-Za-z0-9_.-]+:(\*|read|write|delete))$/;
+
+function actionList(v: unknown, fallback: Action[] | undefined, where: string): Action[] | undefined {
+  if (v === undefined) return fallback;
+  if (!Array.isArray(v) || v.length === 0 || !v.every((x) => x === 'read' || x === 'write' || x === 'delete')) {
+    throw new ConfigError(`${where} must list some of: read, write, delete`);
+  }
+  return v;
+}
+
+const positiveInt = (v: unknown) => Number.isInteger(v) && (v as number) > 0;
 
 function expandEnv(value: string, env: NodeJS.ProcessEnv, where: string): string {
   return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
@@ -100,7 +114,8 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env, 
       if (!Number.isInteger(calls) || calls <= 0 || !Number.isInteger(per_seconds) || per_seconds <= 0) {
         throw new ConfigError(`${where}.rate_limit needs positive integers: calls and per_seconds (default 60)`);
       }
-      rateLimit = { calls, perSeconds: per_seconds };
+      const only = actionList(k.rate_limit.for, undefined, `${where}.rate_limit.for`);
+      rateLimit = { calls, perSeconds: per_seconds, ...(only ? { for: only } : {}) };
     }
     let expiresAt: number | undefined;
     if (k.expires_at !== undefined) {
@@ -131,13 +146,23 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env, 
       for (const [h, v] of Object.entries(ap.headers ?? {})) headers[h] = expandEnv(String(v), env, `${where}.approval.headers.${h}`);
       const timeoutSeconds = ap.timeout_seconds ?? 300;
       if (!Number.isInteger(timeoutSeconds) || timeoutSeconds <= 0) throw new ConfigError(`${where}.approval.timeout_seconds must be a positive integer`);
-      const actions = ap.for ?? ['write', 'delete'];
-      if (!Array.isArray(actions) || actions.length === 0 || !actions.every((x: unknown) => x === 'read' || x === 'write' || x === 'delete')) {
-        throw new ConfigError(`${where}.approval.for must list some of: read, write, delete`);
-      }
-      approval = { webhook: url.href, headers, timeoutSeconds, for: actions };
+      approval = { webhook: url.href, headers, timeoutSeconds, for: actionList(ap.for, ['write', 'delete'], `${where}.approval.for`)! };
     }
-    return { id: k.id, secret, scopes: k.scopes, allow, rateLimit, expiresAt, tools, approval };
+    let budget: KeyConfig['budget'];
+    if (k.budget !== undefined) {
+      const { calls, reset_after_idle_seconds = 600, when_used_up = 'refuse' } = k.budget ?? {};
+      if (!positiveInt(calls)) throw new ConfigError(`${where}.budget.calls must be a positive integer`);
+      if (!positiveInt(reset_after_idle_seconds)) throw new ConfigError(`${where}.budget.reset_after_idle_seconds must be a positive integer`);
+      if (when_used_up !== 'refuse' && when_used_up !== 'ask') throw new ConfigError(`${where}.budget.when_used_up must be "refuse" or "ask"`);
+      if (when_used_up === 'ask' && !approval) throw new ConfigError(`${where}.budget.when_used_up "ask" needs an approval webhook on this key`);
+      budget = {
+        calls,
+        for: actionList(k.budget.for, ['write', 'delete'], `${where}.budget.for`)!,
+        resetAfterIdleSeconds: reset_after_idle_seconds,
+        whenUsedUp: when_used_up,
+      };
+    }
+    return { id: k.id, secret, scopes: k.scopes, allow, rateLimit, expiresAt, tools, approval, budget };
   });
 
   const audit = c.audit ?? {};

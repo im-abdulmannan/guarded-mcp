@@ -97,14 +97,21 @@ test('redact honours extra field names from config', () => {
 
 test('rate limit: sliding window per key', () => {
   const k = { ...key('reader'), rateLimit: { calls: 2, perSeconds: 10 } };
-  assert.equal(rateLimitReason(k, 0), null);
-  assert.equal(rateLimitReason(k, 1000), null);
-  assert.match(rateLimitReason(k, 2000)!, /rate limited to 2 calls per 10s, retry in 8s/);
-  assert.equal(rateLimitReason(k, 10_000), null); // the call at 0 has left the window
-  assert.match(rateLimitReason(k, 10_500)!, /rate limited/);
+  assert.equal(rateLimitReason(k, { method: 'GET' }, 0), null);
+  assert.equal(rateLimitReason(k, { method: 'GET' }, 1000), null);
+  assert.match(rateLimitReason(k, { method: 'GET' }, 2000)!, /rate limited to 2 calls per 10s, retry in 8s/);
+  assert.equal(rateLimitReason(k, { method: 'GET' }, 10_000), null); // the call at 0 has left the window
+  assert.match(rateLimitReason(k, { method: 'GET' }, 10_500)!, /rate limited/);
   const other = { ...key('clerk'), rateLimit: { calls: 2, perSeconds: 10 } };
-  assert.equal(rateLimitReason(other, 2000), null); // keys don't share a budget
-  assert.equal(rateLimitReason(key('admin')), null); // no limit configured
+  assert.equal(rateLimitReason(other, { method: 'GET' }, 2000), null); // keys don't share a budget
+  assert.equal(rateLimitReason(key('admin'), { method: 'GET' }), null); // no limit configured
+});
+
+test('rate limit: "for" limits only those actions', () => {
+  const k = { ...key('clerk'), rateLimit: { calls: 1, perSeconds: 10, for: ['write' as const] } };
+  assert.equal(rateLimitReason(k, { method: 'POST' }, 0), null);
+  assert.match(rateLimitReason(k, { method: 'PUT' }, 1)!, /rate limited/);
+  assert.equal(rateLimitReason(k, { method: 'GET' }, 2), null); // reads are not limited
 });
 
 test('an expired key is denied every operation', () => {

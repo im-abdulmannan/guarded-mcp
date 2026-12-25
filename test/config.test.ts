@@ -127,6 +127,23 @@ test('parses expires_at and rejects bad values', () => {
   }
 });
 
+test('parses budget and rate_limit.for, and rejects bad values', () => {
+  const approval = { webhook: 'https://hooks.example.com/a' };
+  const key = (extra: Record<string, unknown>) => ({ keys: [{ id: 'a', key_env: 'READER_KEY', scopes: ['*'], ...extra }] });
+  assert.deepEqual(parse(key({ budget: { calls: 20 } })).keys[0].budget, { calls: 20, for: ['write', 'delete'], resetAfterIdleSeconds: 600, whenUsedUp: 'refuse' });
+  assert.deepEqual(
+    parse(key({ approval, budget: { calls: 5, for: ['delete'], reset_after_idle_seconds: 30, when_used_up: 'ask' } })).keys[0].budget,
+    { calls: 5, for: ['delete'], resetAfterIdleSeconds: 30, whenUsedUp: 'ask' },
+  );
+  assert.equal(parse({}).keys[0].budget, undefined);
+  for (const bad of [{ calls: 0 }, { calls: 1.5 }, {}, { calls: 5, for: ['erase'] }, { calls: 5, for: [] }, { calls: 5, reset_after_idle_seconds: -1 }, { calls: 5, when_used_up: 'maybe' }]) {
+    assert.throws(() => parse(key({ budget: bad })), /budget/, JSON.stringify(bad));
+  }
+  assert.throws(() => parse(key({ budget: { calls: 5, when_used_up: 'ask' } })), /needs an approval webhook/);
+  assert.deepEqual(parse(key({ rate_limit: { calls: 5, for: ['write'] } })).keys[0].rateLimit, { calls: 5, perSeconds: 60, for: ['write'] });
+  assert.throws(() => parse(key({ rate_limit: { calls: 5, for: ['nope'] } })), /rate_limit.for/);
+});
+
 test('parses rate_limit and rejects bad values', () => {
   const key = (rate_limit: unknown) => ({ keys: [{ id: 'a', key_env: 'READER_KEY', scopes: ['*'], rate_limit }] });
   assert.deepEqual(parse(key({ calls: 5, per_seconds: 10 })).keys[0].rateLimit, { calls: 5, perSeconds: 10 });

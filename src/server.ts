@@ -6,11 +6,12 @@ import type { AuditSink } from './audit.ts';
 import { redact } from './audit.ts';
 import type { Config, KeyConfig } from './config.ts';
 import { approvalReason } from './approval.ts';
+import { budgetReason } from './budget.ts';
 import { actionFor, allowListReason, denyReason, findKey, rateLimitReason } from './policy.ts';
 import type { Operation } from './spec.ts';
 import { ArgError, callUpstream } from './upstream.ts';
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
 
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) });
 
@@ -40,9 +41,13 @@ export function createMcpServer(config: Config, ops: Operation[], key: KeyConfig
     const op = byName.get(name);
     // Enforce again here: a client can call a tool name it was never shown.
     // The rate limit counts only calls that passed policy, i.e. the ones that would reach upstream.
-    // Approval comes last, so a looping agent is rate limited before it can flood whoever approves.
+    // Rate limit and budget come before approval, so a looping agent can't flood whoever approves.
     const reason = op
-      ? denyReason(config, key, op) ?? allowListReason(key, op, args) ?? rateLimitReason(key) ?? (await approvalReason(config, key, op, args, extra.signal))
+      ? denyReason(config, key, op) ??
+        allowListReason(key, op, args) ??
+        rateLimitReason(key, op) ??
+        (await budgetReason(config, key, op, args, extra.signal)) ??
+        (await approvalReason(config, key, op, args, extra.signal))
       : `unknown tool "${name}"`;
     if (reason) {
       log('denied', { reason });

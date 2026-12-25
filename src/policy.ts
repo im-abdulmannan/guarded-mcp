@@ -63,8 +63,8 @@ export function allowListReason(key: KeyConfig, op: Operation, args: Record<stri
 const recent = new WeakMap<KeyConfig, number[]>();
 
 /** Sliding-window rate limit. Records the call when it is allowed; returns a reason when it is not. */
-export function rateLimitReason(key: KeyConfig, now = Date.now()): string | null {
-  if (!key.rateLimit) return null;
+export function rateLimitReason(key: KeyConfig, op: Pick<Operation, 'method'>, now = Date.now()): string | null {
+  if (!key.rateLimit || (key.rateLimit.for && !key.rateLimit.for.includes(actionFor(op.method)))) return null;
   const { calls, perSeconds } = key.rateLimit;
   const windowMs = perSeconds * 1000;
   const times = (recent.get(key) ?? []).filter((t) => now - t < windowMs);

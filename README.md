@@ -119,6 +119,7 @@ keys:
     rate_limit:                     # optional: at most 30 calls per 60 seconds for this key
       calls: 30
       per_seconds: 60               # default 60
+      for: [write, delete]          # optional: count only these actions (default: all calls)
     expires_at: 2027-03-31          # optional: refused from this date on (UTC), or give a full time like 2027-03-31T18:00:00Z
     tools:                          # optional: only these tools, on top of scopes
       allow: [getOrder, listOrders, getCustomer]
@@ -128,6 +129,11 @@ keys:
         Authorization: Bearer ${APPROVAL_TOKEN}
       timeout_seconds: 300          # default 300; no answer in time means no
       for: [write, delete]          # default [write, delete]
+    budget:                         # optional: at most 20 writes per run
+      calls: 20
+      for: [write, delete]          # default [write, delete]
+      reset_after_idle_seconds: 600 # default 600; this long with no budgeted call starts a new run
+      when_used_up: refuse          # default refuse; "ask" asks the approval webhook for 20 more
 
   - id: ops
     key_env: OPS_KEY
@@ -142,7 +148,7 @@ audit:
 
 **Allow-lists.** For each listed name, a call is refused if a path, query or header argument, or a top-level field of the JSON body, has a value outside the list. If the operation declares that parameter and the call leaves it out, the call is refused too, so "list everything" can't slip past a store restriction. Values compare as strings, so `3` and `"3"` match.
 
-**Rate limits.** Optional, per key, over a sliding window. Only calls that pass the scope and allow-list checks count, since those are the ones that reach your API. A call over the limit is refused with how long to wait, and logged as `denied`. Counts live in memory: they reset on restart, and each process or replica counts on its own.
+**Rate limits.** Optional, per key, over a sliding window. Only calls that pass the scope and allow-list checks count, since those are the ones that reach your API. A call over the limit is refused with how long to wait, and logged as `denied`. With `for`, only those actions count: `for: [write, delete]` slows down writes and leaves reads free. Counts live in memory: they reset on restart, and each process or replica counts on its own.
 
 **Expiry.** Optional, per key. From `expires_at` on, the key sees no tools and every call is refused with `key "<id>" expired at <time>`, logged as `denied`. A plain date means midnight UTC at the start of that day. Use it for agents you might forget about: the key stops working without anyone having to remember to remove it.
 
@@ -151,13 +157,17 @@ audit:
 **Approval.** Optional, per key. Once a call has passed every other check, guarded-mcp POSTs it to the webhook and waits:
 
 ```json
-{ "id": "0b6c…", "key": "support-bot", "tool": "refundOrder", "method": "POST", "path": "/orders/{orderId}/refund",
+{ "id": "0b6c…", "kind": "call", "key": "support-bot", "tool": "refundOrder", "method": "POST", "path": "/orders/{orderId}/refund",
   "args": { "orderId": "1042", "body": { "amount": 20 } }, "expires_at": "2027-01-05T10:05:00.000Z" }
 ```
 
 The call goes ahead only if the webhook answers HTTP 2xx with `{"approved": true}`. Anything else refuses it: `{"approved": false, "reason": "…"}`, an error status, a body that isn't JSON, or no answer within `timeout_seconds`. The agent gets `Denied: not approved…` with the approval id, and the audit log records it as `denied`. Every call gets a new id and its own answer, so a yes can't be reused for another call. Arguments are redacted the same way as in the audit log.
 
-Your webhook decides how a human says yes: a Slack message with buttons, an email link, a page in your admin. It holds the request open until someone answers. guarded-mcp only needs the reply. Rate limits apply before approval, so a looping agent can't flood whoever approves. MCP clients have their own tool-call timeouts, which may be shorter than yours. When a client cancels a call, guarded-mcp drops the approval request and the call doesn't run, even if a yes comes later.
+Your webhook decides how a human says yes: a Slack message with buttons, an email link, a page in your admin. It holds the request open until someone answers. guarded-mcp only needs the reply. Rate limits and budgets apply before approval, so a looping agent can't flood whoever approves. MCP clients have their own tool-call timeouts, which may be shorter than yours. When a client cancels a call, guarded-mcp drops the approval request and the call doesn't run, even if a yes comes later.
+
+**Budgets.** Optional, per key. A rate limit slows an agent down; a budget caps how much it can change in one run. After `calls` budgeted calls, the next one is refused with `budget of 20 write/delete calls used up for this run; stop and report to a person`, logged as `denied`. Reads aren't counted unless `for` lists them. Only calls that pass the scope, allow-list and rate-limit checks count. A run ends after `reset_after_idle_seconds` with no budgeted call, or on restart: an MCP client such as Claude Desktop keeps one server process across chats, so "run" means calls without a long pause, not one chat.
+
+With `when_used_up: ask`, guarded-mcp asks the key's approval webhook instead of refusing, with `"kind": "budget"` and a `message` such as `key "support-bot" used all 20 write/delete calls in its budget for this run. Allow 20 more?`. A yes refills the budget; anything else refuses the call, just like an approval. Calls that run out at the same moment share one question. `ask` needs an `approval` block on the same key, or startup fails. Per-call approval requests carry `"kind": "call"`. Budget counts live in memory, like rate limits.
 
 **Tools.** One per operation, named by `operationId` (or `method_path` when missing). Path, query and header parameters become top-level arguments; a JSON request body becomes `body`. Tools carry MCP `readOnlyHint` and `destructiveHint` annotations.
 

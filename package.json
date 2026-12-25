@@ -1,6 +1,6 @@
 {
   "name": "guarded-mcp",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Expose any OpenAPI to AI agents as MCP tools, with scoped keys, allow-lists and no surprise DELETEs.",
   "scripts": {
     "build": "tsc",

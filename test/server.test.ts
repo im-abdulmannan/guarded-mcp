@@ -389,3 +389,57 @@ test('approval: a call the client cancels never runs, even if a yes arrives late
     await hook.close();
   }
 });
+
+test('budget: writes past the run budget are refused, reads and refused calls are not counted, and a quiet gap starts a new run', async () => {
+  const config = makeConfig(up.url);
+  const clerk = config.keys.find((k) => k.id === 'clerk')!;
+  clerk.budget = { calls: 2, for: ['write', 'delete'], resetAfterIdleSeconds: 1, whenUsedUp: 'refuse' };
+  const c = await connect(config, 'clerk');
+  const write = (t: string) => c.call('addBook', { branchId: 3, body: { title: t } });
+  assert.ok(!(await write('a')).isError);
+  assert.ok((await c.call('deleteBook', { branchId: 3, bookId: 'a' })).isError); // DELETE is off: refused, not counted
+  for (let i = 0; i < 5; i++) assert.ok(!(await c.call('getBook', { branchId: 3, bookId: 'a' })).isError); // reads are free
+  assert.ok(!(await write('b')).isError);
+  const before = up.seen.length;
+  const r = await write('c');
+  assert.match(r.text, /^Denied: budget of 2 write\/delete calls used up for this run; stop and report to a person/);
+  assert.equal(up.seen.length, before);
+  assert.equal(c.events.at(-1)!.outcome, 'denied');
+  await new Promise((ok) => setTimeout(ok, 1100));
+  assert.ok(!(await write('d')).isError, 'a new run starts after the idle gap');
+  await c.close();
+});
+
+test('budget: when_used_up "ask" refills on a yes from the approval webhook and refuses on a no', async () => {
+  let answer = '{"approved":true}';
+  const hook = await mockUpstream(() => ({ body: answer }));
+  try {
+    const config = makeConfig(up.url);
+    const clerk = config.keys.find((k) => k.id === 'clerk')!;
+    clerk.approval = { webhook: hook.url, headers: {}, timeoutSeconds: 1, for: ['delete'] }; // writes don't need a per-call yes
+    clerk.budget = { calls: 2, for: ['write'], resetAfterIdleSeconds: 600, whenUsedUp: 'ask' };
+    const c = await connect(config, 'clerk');
+    const write = (t: string) => c.call('addBook', { branchId: 3, body: { title: t } });
+    assert.ok(!(await write('a')).isError);
+    assert.ok(!(await write('b')).isError);
+    assert.equal(hook.seen.length, 0, 'no question while there is budget left');
+
+    assert.ok(!(await write('c')).isError, 'a yes refills the budget');
+    assert.equal(hook.seen.length, 1);
+    const sent = JSON.parse(hook.seen[0].body);
+    assert.equal(sent.kind, 'budget');
+    assert.equal(sent.tool, 'addBook');
+    assert.match(sent.message, /key "clerk" used all 2 write calls in its budget for this run\. Allow 2 more\?/);
+    assert.ok(!(await write('d')).isError);
+    assert.equal(hook.seen.length, 1, 'the refill covers the next call too');
+
+    answer = '{"approved":false}';
+    const before = up.seen.length;
+    const r = await write('e');
+    assert.match(r.text, /^Denied: budget of 2 write calls used up for this run, and no more was allowed: not approved/);
+    assert.equal(up.seen.length, before);
+    await c.close();
+  } finally {
+    await hook.close();
+  }
+});
