@@ -88,11 +88,14 @@ npm install -g guarded-mcp
 ```
 guarded-mcp --config guarded.config.yaml            stdio; key from $GUARDED_API_KEY
 guarded-mcp --config guarded.config.yaml --http     streamable HTTP on POST /mcp
+guarded-mcp --config guarded.config.yaml --check    show what each key can do, then exit
 
   -c, --config <file>   config file (default: guarded.config.yaml)
       --http            serve streamable HTTP instead of stdio
       --host <host>     HTTP bind address (default: 127.0.0.1)
   -p, --port <port>     HTTP port (default: 3000)
+      --check           list each key's tools and rules; needs no secrets
+      --key <id>        with --check, only this key
 ```
 
 ## Config reference
@@ -168,6 +171,23 @@ Your webhook decides how a human says yes: a Slack message with buttons, an emai
 **Budgets.** Optional, per key. A rate limit slows an agent down; a budget caps how much it can change in one run. After `calls` budgeted calls, the next one is refused with `budget of 20 write/delete calls used up for this run; stop and report to a person`, logged as `denied`. Reads aren't counted unless `for` lists them. Only calls that pass the scope, allow-list and rate-limit checks count. A run ends after `reset_after_idle_seconds` with no budgeted call, or on restart: an MCP client such as Claude Desktop keeps one server process across chats, so "run" means calls without a long pause, not one chat.
 
 With `when_used_up: ask`, guarded-mcp asks the key's approval webhook instead of refusing, with `"kind": "budget"` and a `message` such as `key "support-bot" used all 20 write/delete calls in its budget for this run. Allow 20 more?`. A yes refills the budget; anything else refuses the call, just like an approval. Calls that run out at the same moment share one question. `ask` needs an `approval` block on the same key, or startup fails. Per-call approval requests carry `"kind": "call"`. Budget counts live in memory, like rate limits.
+
+**Check.** `--check` prints what each key can actually do, then exits: its scopes, limits, the tools it sees with the rules on each, and how many are hidden and why. It needs no secrets, so you can run it in CI or before you hand a key to an agent:
+
+```
+$ guarded-mcp --config guarded.config.yaml --check --key reader
+1305 operations in the spec; methods allowed: GET, POST, PATCH, PUT
+
+key "reader"
+  scopes: issues:read
+  30 tools:
+    read  GET  issues_list                  NOT limited by allow-list (owner, repo)
+    read  GET  issues_list-for-repo         owner=im-abdulmannan, repo=guarded-mcp
+    ...
+  hidden: 1275 (1075 missing scope, 200 DELETE disabled)
+```
+
+A tool marked `NOT limited by allow-list` takes none of the restricted arguments, so the key can use it beyond what the allow-list suggests. Add a `tools.allow` list to drop it. Keys that can see more than 100 tools get a warning, since long tool lists crowd an agent's context.
 
 **Tools.** One per operation, named by `operationId` (or `method_path` when missing). Path, query and header parameters become top-level arguments; a JSON request body becomes `body`. Tools carry MCP `readOnlyHint` and `destructiveHint` annotations.
 

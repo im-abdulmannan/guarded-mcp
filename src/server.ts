@@ -11,7 +11,7 @@ import { actionFor, allowListReason, denyReason, findKey, rateLimitReason } from
 import type { Operation } from './spec.ts';
 import { ArgError, callUpstream } from './upstream.ts';
 
-export const VERSION = '0.6.0';
+export const VERSION = '0.7.0';
 
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) });
 
