@@ -2,22 +2,24 @@ import { randomUUID } from 'node:crypto';
 import { redact } from './audit.ts';
 import type { Config, KeyConfig } from './config.ts';
 import { actionFor } from './policy.ts';
+import { askSlack } from './slack.ts';
 import type { Operation } from './spec.ts';
 
 type Approval = NonNullable<KeyConfig['approval']>;
 
 /**
- * POST `body` (plus a fresh id and expiry) to the approval webhook and wait. Returns a reason to refuse, or null.
+ * POST `body` (plus a fresh id and expiry) to the approval webhook, or post it to Slack, and wait. Returns a reason to refuse, or null.
  * Fails closed: only an HTTP 2xx reply of {"approved": true} counts as yes. The answer is used once,
  * so an old "yes" can't be replayed. `cancelled` is the MCP request's signal: if the client gives up, so do we.
  */
 export async function ask(a: Approval, body: Record<string, unknown>, cancelled?: AbortSignal): Promise<string | null> {
   const id = randomUUID();
   const payload = { id, ...body, expires_at: new Date(Date.now() + a.timeoutSeconds * 1000).toISOString() };
+  if (a.slack) return askSlack(a.slack, a.timeoutSeconds, payload, cancelled);
   const timeout = AbortSignal.timeout(a.timeoutSeconds * 1000);
   let res: Response;
   try {
-    res = await fetch(a.webhook, {
+    res = await fetch(a.webhook!, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...a.headers },
       body: JSON.stringify(payload),

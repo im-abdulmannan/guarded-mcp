@@ -126,7 +126,7 @@ keys:
     expires_at: 2027-03-31          # optional: refused from this date on (UTC), or give a full time like 2027-03-31T18:00:00Z
     tools:                          # optional: only these tools, on top of scopes
       allow: [getOrder, listOrders, getCustomer]
-    approval:                       # optional: these calls wait for a yes from your webhook
+    approval:                       # optional: these calls wait for a yes from your webhook, or from Slack (below)
       webhook: https://approvals.example.com/guarded-mcp
       headers:                      # sent with each approval request, so your webhook can check the caller
         Authorization: Bearer ${APPROVAL_TOKEN}
@@ -157,7 +157,9 @@ audit:
 
 **Tool lists.** Optional, per key. With `tools.allow`, the key may use only the named tools, and each still needs its scope. Other tools are hidden from `tools/list` and refused at `tools/call`. Use it where an allow-list can't reach: operations that don't take the restricted parameter at all, such as GitHub's `issues_list`, which has no `owner` or `repo`. A name that isn't in the spec stops startup, so a typo can't quietly hide a tool.
 
-**Approval.** Optional, per key. Once a call has passed every other check, guarded-mcp POSTs it to the webhook and waits:
+**Approval.** Optional, per key. Once a call has passed every other check, guarded-mcp asks a person and waits. It asks either your own webhook or a Slack channel.
+
+With a webhook, guarded-mcp POSTs the call and waits for the reply:
 
 ```json
 { "id": "0b6c…", "kind": "call", "key": "support-bot", "tool": "refundOrder", "method": "POST", "path": "/orders/{orderId}/refund",
@@ -167,6 +169,29 @@ audit:
 The call goes ahead only if the webhook answers HTTP 2xx with `{"approved": true}`. Anything else refuses it: `{"approved": false, "reason": "…"}`, an error status, a body that isn't JSON, or no answer within `timeout_seconds`. The agent gets `Denied: not approved…` with the approval id, and the audit log records it as `denied`. Every call gets a new id and its own answer, so a yes can't be reused for another call. Arguments are redacted the same way as in the audit log.
 
 Your webhook decides how a human says yes: a Slack message with buttons, an email link, a page in your admin. It holds the request open until someone answers. guarded-mcp only needs the reply. Rate limits and budgets apply before approval, so a looping agent can't flood whoever approves. MCP clients have their own tool-call timeouts, which may be shorter than yours. When a client cancels a call, guarded-mcp drops the approval request and the call doesn't run, even if a yes comes later.
+
+**Approval in Slack.** Optional. Use `slack` instead of `webhook`, and guarded-mcp posts each request to a channel and waits for a reaction. It needs no public URL or server of your own, so it works from a laptop in stdio mode too.
+
+```yaml
+    approval:
+      slack:
+        token: ${SLACK_BOT_TOKEN}     # bot token, xoxb-…
+        channel: C0123456789          # channel id, not #name
+        approvers: [U0123456789]      # Slack user ids; only their reactions count
+      timeout_seconds: 300
+      for: [write, delete]
+```
+
+The message shows the key, the tool and the arguments, with secrets redacted. An approver reacts ✅ to approve or ❌ to deny. ❌ wins if both are there, and reactions from anyone not in `approvers` are ignored. When the call is decided, guarded-mcp edits the message to say who approved or denied it, or that nobody answered in time. No answer, or any Slack error, means no. Budget refills (`when_used_up: ask`) are asked the same way.
+
+Setup, once:
+
+1. Create an app at https://api.slack.com/apps ("From scratch").
+2. Under **OAuth & Permissions**, add the bot scopes `chat:write`, `reactions:read` and `reactions:write`, then install the app to your workspace. Copy the bot token (`xoxb-…`) into `SLACK_BOT_TOKEN`.
+3. Invite the bot to the channel (`/invite @your-app`). Copy the channel id from the channel's details.
+4. Copy each approver's member id from their Slack profile (⋮ → Copy member ID).
+
+guarded-mcp checks for reactions every 3 seconds while a request is waiting.
 
 **Budgets.** Optional, per key. A rate limit slows an agent down; a budget caps how much it can change in one run. After `calls` budgeted calls, the next one is refused with `budget of 20 write/delete calls used up for this run; stop and report to a person`, logged as `denied`. Reads aren't counted unless `for` lists them. Only calls that pass the scope, allow-list and rate-limit checks count. A run ends after `reset_after_idle_seconds` with no budgeted call, or on restart: an MCP client such as Claude Desktop keeps one server process across chats, so "run" means calls without a long pause, not one chat.
 

@@ -139,7 +139,7 @@ test('parses budget and rate_limit.for, and rejects bad values', () => {
   for (const bad of [{ calls: 0 }, { calls: 1.5 }, {}, { calls: 5, for: ['erase'] }, { calls: 5, for: [] }, { calls: 5, reset_after_idle_seconds: -1 }, { calls: 5, when_used_up: 'maybe' }]) {
     assert.throws(() => parse(key({ budget: bad })), /budget/, JSON.stringify(bad));
   }
-  assert.throws(() => parse(key({ budget: { calls: 5, when_used_up: 'ask' } })), /needs an approval webhook/);
+  assert.throws(() => parse(key({ budget: { calls: 5, when_used_up: 'ask' } })), /needs an approval block/);
   assert.deepEqual(parse(key({ rate_limit: { calls: 5, for: ['write'] } })).keys[0].rateLimit, { calls: 5, perSeconds: 60, for: ['write'] });
   assert.throws(() => parse(key({ rate_limit: { calls: 5, for: ['nope'] } })), /rate_limit.for/);
 });

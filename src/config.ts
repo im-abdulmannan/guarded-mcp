@@ -16,12 +16,24 @@ export interface KeyConfig {
   /** If set, the only tools this key may use (scopes still apply). */
   tools?: string[];
   /** Calls of these actions wait for a yes from the webhook. */
-  approval?: { webhook: string; headers: Record<string, string>; timeoutSeconds: number; for: Action[] };
+  /** Exactly one of webhook or slack. */
+  approval?: { webhook?: string; headers: Record<string, string>; slack?: SlackApproval; timeoutSeconds: number; for: Action[] };
   /** At most `calls` calls of these actions per run; a run ends after `resetAfterIdleSeconds` quiet. */
   budget?: { calls: number; for: Action[]; resetAfterIdleSeconds: number; whenUsedUp: 'refuse' | 'ask' };
 }
 
 export type Action = 'read' | 'write' | 'delete';
+
+/** Post approval requests to a Slack channel; an approver's ✅ or ❌ reaction answers. */
+export interface SlackApproval {
+  token: string;
+  channel: string;
+  /** Slack user ids whose reactions count. Anyone else's are ignored. */
+  approvers: string[];
+  /** Slack Web API base; only tests change it. */
+  apiUrl: string;
+  pollMs: number;
+}
 
 export interface Config {
   spec: string;
@@ -134,19 +146,35 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env, 
     let approval: KeyConfig['approval'];
     if (k.approval !== undefined) {
       const ap = k.approval ?? {};
-      let url: URL;
-      try {
-        url = new URL(expandEnv(String(ap.webhook ?? ''), env, `${where}.approval.webhook`));
-      } catch (e) {
-        if (e instanceof ConfigError) throw e;
-        throw new ConfigError(`${where}.approval.webhook must be an http or https URL`);
+      if ((ap.webhook === undefined) === (ap.slack === undefined)) throw new ConfigError(`${where}.approval needs either webhook or slack (not both)`);
+      let webhook: string | undefined;
+      let slack: SlackApproval | undefined;
+      if (ap.webhook !== undefined) {
+        let url: URL;
+        try {
+          url = new URL(expandEnv(String(ap.webhook), env, `${where}.approval.webhook`));
+        } catch (e) {
+          if (e instanceof ConfigError) throw e;
+          throw new ConfigError(`${where}.approval.webhook must be an http or https URL`);
+        }
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new ConfigError(`${where}.approval.webhook must be an http or https URL`);
+        webhook = url.href;
+      } else {
+        const sl = ap.slack ?? {};
+        const w = `${where}.approval.slack`;
+        if (typeof sl.token !== 'string' || !sl.token) throw new ConfigError(`${w}.token is required, e.g. \${SLACK_BOT_TOKEN}`);
+        const token = expandEnv(sl.token, env, `${w}.token`);
+        if (typeof sl.channel !== 'string' || !/^[CG][A-Z0-9]+$/.test(sl.channel)) throw new ConfigError(`${w}.channel must be a channel id like C0123456789 (not a #name)`);
+        if (!Array.isArray(sl.approvers) || sl.approvers.length === 0 || !sl.approvers.every((u: unknown) => typeof u === 'string' && /^[UW][A-Z0-9]+$/.test(u))) {
+          throw new ConfigError(`${w}.approvers must list Slack user ids like U0123456789; only their reactions count`);
+        }
+        slack = { token, channel: sl.channel, approvers: sl.approvers, apiUrl: 'https://slack.com/api', pollMs: 3000 };
       }
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new ConfigError(`${where}.approval.webhook must be an http or https URL`);
       const headers: Record<string, string> = {};
       for (const [h, v] of Object.entries(ap.headers ?? {})) headers[h] = expandEnv(String(v), env, `${where}.approval.headers.${h}`);
       const timeoutSeconds = ap.timeout_seconds ?? 300;
       if (!Number.isInteger(timeoutSeconds) || timeoutSeconds <= 0) throw new ConfigError(`${where}.approval.timeout_seconds must be a positive integer`);
-      approval = { webhook: url.href, headers, timeoutSeconds, for: actionList(ap.for, ['write', 'delete'], `${where}.approval.for`)! };
+      approval = { ...(webhook ? { webhook } : { slack }), headers, timeoutSeconds, for: actionList(ap.for, ['write', 'delete'], `${where}.approval.for`)! };
     }
     let budget: KeyConfig['budget'];
     if (k.budget !== undefined) {
@@ -154,7 +182,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env, 
       if (!positiveInt(calls)) throw new ConfigError(`${where}.budget.calls must be a positive integer`);
       if (!positiveInt(reset_after_idle_seconds)) throw new ConfigError(`${where}.budget.reset_after_idle_seconds must be a positive integer`);
       if (when_used_up !== 'refuse' && when_used_up !== 'ask') throw new ConfigError(`${where}.budget.when_used_up must be "refuse" or "ask"`);
-      if (when_used_up === 'ask' && !approval) throw new ConfigError(`${where}.budget.when_used_up "ask" needs an approval webhook on this key`);
+      if (when_used_up === 'ask' && !approval) throw new ConfigError(`${where}.budget.when_used_up "ask" needs an approval block (webhook or slack) on this key`);
       budget = {
         calls,
         for: actionList(k.budget.for, ['write', 'delete'], `${where}.budget.for`)!,

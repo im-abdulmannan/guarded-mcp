@@ -26,7 +26,7 @@ export function describeKey(config: Config, ops: Operation[], key: KeyConfig, no
   if (r) out.push(`  rate limit: ${r.calls} calls per ${r.perSeconds}s${r.for ? ` (${r.for.join(', ')} only)` : ''}`);
   const b = key.budget;
   if (b) out.push(`  budget: ${b.calls} ${b.for.join('/')} calls per run, new run after ${b.resetAfterIdleSeconds}s idle, when used up: ${b.whenUsedUp}`);
-  if (key.approval) out.push(`  approval: ${key.approval.for.join(', ')} calls wait for ${new URL(key.approval.webhook).origin} (${key.approval.timeoutSeconds}s)`);
+  if (key.approval) out.push(`  approval: ${key.approval.for.join(', ')} calls wait for ${key.approval.slack ? `Slack ${key.approval.slack.channel}` : new URL(key.approval.webhook!).origin} (${key.approval.timeoutSeconds}s)`);
 
   const visible = ops.filter((op) => denyReason(config, key, op, 0) === null);
   const rows = visible.map((op) => {
