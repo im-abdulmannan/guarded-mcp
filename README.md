@@ -89,13 +89,17 @@ npm install -g guarded-mcp
 guarded-mcp --config guarded.config.yaml            stdio; key from $GUARDED_API_KEY
 guarded-mcp --config guarded.config.yaml --http     streamable HTTP on POST /mcp
 guarded-mcp --config guarded.config.yaml --check    show what each key can do, then exit
+guarded-mcp --config guarded.config.yaml --usage    show what each key actually used, then exit
 
   -c, --config <file>   config file (default: guarded.config.yaml)
       --http            serve streamable HTTP instead of stdio
       --host <host>     HTTP bind address (default: 127.0.0.1)
   -p, --port <port>     HTTP port (default: 3000)
       --check           list each key's tools and rules; needs no secrets
-      --key <id>        with --check, only this key
+      --usage           per key: tools called in the audit log, and a tighter tool list
+      --days <n>        with --usage, how far back to look (default: 30)
+      --audit <file>    with --usage, the audit log to read (default: audit.file)
+      --key <id>        with --check or --usage, only this key
 ```
 
 ## Config reference
@@ -213,6 +217,34 @@ key "reader"
 ```
 
 A tool marked `NOT limited by allow-list` takes none of the restricted arguments, so the key can use it beyond what the allow-list suggests. Add a `tools.allow` list to drop it. Keys that can see more than 100 tools get a warning, since long tool lists crowd an agent's context.
+
+**Usage.** `--usage` reads the audit log and shows, per key, which tools it actually called in the last 30 days (`--days` to change), how many calls were allowed or denied and why, and a `tools.allow` list of only what it used. `--check` shows what a key *can* do; `--usage` shows what it *did*, so you can cut the key down to that. It needs `audit.file` set (or `--audit <file>`) and no secrets:
+
+```
+$ guarded-mcp --config guarded.config.yaml --usage --key triage-bot
+usage from 2026-12-03 to 2027-01-02 (30 days): 71 calls
+
+key "triage-bot"
+  calls: 66 (46 ok, 20 denied)
+  used 8 of the 53 tools it can see:
+    read   GET    issues_list-for-repo         11 calls, last 2026-12-19
+    write  POST   issues_create-comment        11 calls, last 2027-01-01
+    read   GET    issues_list-labels-for-repo  10 calls, last 2026-12-19
+    ...
+  never called: 45 tools
+  denied:
+    15x  value "facebook" for "owner" is not in this key's allow-list
+    2x  method DELETE is disabled by config
+    1x  not approved: denied in Slack by U0123456789
+  to cut this key down to what it used, add under it:
+    tools:
+      allow:
+        - issues_add-labels
+        - issues_create-comment
+        ...
+```
+
+A call counts as used once it reached the API (`ok`, `upstream_error` or `error`); a denied call was only tried. Check the list before you apply it: a tool the agent needs once a quarter won't show up in 30 days.
 
 **Tools.** One per operation, named by `operationId` (or `method_path` when missing). Path, query and header parameters become top-level arguments; a JSON request body becomes `body`. Tools carry MCP `readOnlyHint` and `destructiveHint` annotations.
 
